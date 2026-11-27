@@ -1,5 +1,6 @@
 import { createShatreenHook } from './shatreenHook.js';
 import { createXsamerHook } from './xsamerHook.js';
+import { createGrHook } from './grHook.js';
 import { handleBroadcastRoute, isOpenAIConfigured } from './broadcastService.js';
 import { getBotMode } from './botMode.js';
 import http from 'node:http';
@@ -370,10 +371,13 @@ export function startDashboardServer(options) {
   const xsamer = options.getSock ? createXsamerHook({ getSock: options.getSock }) : null;
   // /portal: business accounts, each with its own WhatsApp number (services/tenants)
   const portal = createPortalHandler({ readJson });
+  // GR Agency website: job applications and contact requests (/hooks/gr), HMAC-signed by the site's server function.
+  const gr = options.getSock ? createGrHook({ getSock: options.getSock }) : null;
   const server = http.createServer(async (req, res) => {
     if (await portal(req, res)) return;
     if (shatreen && (await shatreen(req, res))) return;
     if (xsamer && (await xsamer(req, res))) return;
+    if (gr && (await gr(req, res))) return;
     return dashboard(req, res);
   }); server.requestTimeout = 30000; server.headersTimeout = 15000;
   server.listen(Number(process.env.PORT || 3000),'0.0.0.0',()=>console.log('Dashboard server ready')); return server;

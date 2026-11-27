@@ -27,7 +27,7 @@ import { setPairingQr, invalidatePairingQr } from "./services/whatsappPairing.js
 import { clearWhatsAppAuth, isLoggedOutDisconnect } from "./services/whatsappAuth.js";
 import { startShatreenComments } from "./services/shatreenComments.js";
 import { scheduleBusinessSummary } from "./services/businessSummary.js";
-import { getBotMode, funEnabled, personalEnabled } from "./services/botMode.js";
+import { getBotMode, funEnabled, personalEnabled, grMode } from "./services/botMode.js";
 import { refreshDashboardTemplates } from './services/dashboardTemplates.js';
 import { rememberBotMessage } from './services/botMessageDeletion.js';
 import { loadBotControls, featureEnabled, outgoingAllowed, withBotContext } from './services/botControls.js';
@@ -138,7 +138,8 @@ const AUTH_RESET_MARKER_FILE = ".auth-reset-token";
 const DEFAULT_WHATSAPP_WEB_VERSION = [2, 3000, 1043857760];
 const WHATSAPP_VERSION_FETCH_TIMEOUT_MS = 10000;
 
-startShatreenComments();
+// The developer's own watchers don't run on GR Agency's number (BOT_MODE=gr)
+if (!grMode()) startShatreenComments();
 
 startDashboardServer({
   getSock: () => (whatsappConnectionState === "open" ? activeSock : null),
@@ -163,7 +164,7 @@ startDashboardServer({
   }
 });
 
-startAnimofolioWatch({
+if (!grMode()) startAnimofolioWatch({
   getSock: () => (whatsappConnectionState === "open" && outgoingAllowed() ? activeSock : null)
 });
 

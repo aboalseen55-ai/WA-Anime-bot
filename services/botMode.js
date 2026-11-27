@@ -2,7 +2,8 @@
 //   all      (الافتراضي) كل اشي زي ما هو
 //   personal سام الشخصي: مساعد، تذكيرات، مصاريف، فويس، بزنس. بدون ممالك وأنمي وألعاب
 //   fun      بوت القروبات: ممالك، أنمي، ألعاب، رتب، ترحيب. بدون المساعد الشخصي والبزنس
-const MODES = new Set(["all", "personal", "fun"]);
+//   gr       GR Agency: رقم الشركة. تأكيدات طلبات الموقع (/hooks/gr) ورد ترحيبي قصير فقط
+const MODES = new Set(["all", "personal", "fun", "gr"]);
 
 export function getBotMode() {
   const mode = String(process.env.BOT_MODE || "all").trim().toLowerCase();
@@ -10,9 +11,13 @@ export function getBotMode() {
 }
 
 export function personalEnabled() {
-  return getBotMode() !== "fun";
+  return !["fun", "gr"].includes(getBotMode());
 }
 
 export function funEnabled() {
-  return getBotMode() !== "personal";
+  return !["personal", "gr"].includes(getBotMode());
+}
+
+export function grMode() {
+  return getBotMode() === "gr";
 }

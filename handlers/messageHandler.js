@@ -14,7 +14,8 @@ import { handleBusinessMessage } from '../services/businessMode.js';
 import { handleDashboardAutoLink } from "../services/dashboardRuntime.js";
 import { handleAssistantText } from "../utils/assistantText.js";
 import { handleVoicePickReply } from "../utils/voiceReplies.js";
-import { funEnabled, personalEnabled } from '../services/botMode.js';
+import { funEnabled, personalEnabled, grMode } from '../services/botMode.js';
+import { handleGrIncoming } from '../services/grHook.js';
 import { handleFirstContact } from "../utils/assistantHome.js";
 import { handleMediaAssistant } from "../utils/mediaAssistant.js";
 import { enforceGroupProtection, recordGroupMessage } from "../utils/groupTools.js";
@@ -48,6 +49,12 @@ export {
 export async function messageHandler(sock, msg) {
   if (!featureEnabled('replies')) return;
   if (!msg.message) return;
+
+  // GR Agency's number talks to clients: no Sam, games or commands — only a short welcome reply
+  if (grMode()) {
+    await handleGrIncoming(sock, msg);
+    return;
+  }
 
   const jid = msg.key.remoteJid;
   const sender = msg.key.participant || msg.key.remoteJid;
