@@ -289,8 +289,8 @@ const lastAutoReply = new Map();
 export function autoReplyText(text = "") {
   const ar = /[؀-ۿ]/.test(text) || !/[a-z]/i.test(text);
   return ar
-    ? "أهلاً بك في *GR Agency* 👋\nوصلتنا رسالتك، وسيرد عليك أحد أعضاء فريقنا في أقرب وقت.\n\nلطلب خدمة أو للتقديم على وظيفة: https://gr-agency.net"
-    : "Welcome to *GR Agency* 👋\nWe've got your message — one of our team will get back to you shortly.\n\nTo request a service or apply for a job: https://gr-agency.net";
+    ? "أهلاً بك في *GR Agency* 👋\nوصلتنا رسالتك، وسيرد عليك أحد أعضاء فريقنا في أقرب وقت.\n\nلطلب خدمة أو للتقديم على وظيفة: https://www.gr-agency.com"
+    : "Welcome to *GR Agency* 👋\nWe've got your message — one of our team will get back to you shortly.\n\nTo request a service or apply for a job: https://www.gr-agency.com";
 }
 
 export async function handleGrIncoming(sock, msg, { now = Date.now(), hours = Number(process.env.GR_AUTO_REPLY_HOURS || 12) } = {}) {
