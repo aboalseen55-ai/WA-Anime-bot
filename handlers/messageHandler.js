@@ -30,6 +30,7 @@ import { handleKickConfirmation, handleEmperorPassword } from "./adminConfirmati
 import { handleWelcomeImageChoice, handleWelcomeConfirmation } from "./welcomeFlow.js";
 import { handleProfileChoice } from "./profileChoices.js";
 import { handleReceptionRegistration } from "./receptionRegistration.js";
+import { handleInteractiveDemoCommand, handleInteractiveDemoReply } from "../utils/interactiveDemo.js";
 
 // الحالات المشتركة موجودة في handlerState.js، وتُعاد تصديرها هنا للتوافقية
 export {
@@ -60,6 +61,9 @@ export async function messageHandler(sock, msg) {
   const sender = msg.key.participant || msg.key.remoteJid;
   const text = msg.message.conversation || msg.message.extendedTextMessage?.text || "";
   if (await denyCommandIfPaused(sock, jid, sender, text)) return;
+
+  // ضغطة زر أو تصويت على استطلاع بعتناه (رسائل بدون نص)
+  if (await handleInteractiveDemoReply(sock, msg)) return;
 
   // حفظ رسالة في الـ cache لاستخدامها في حذف مجموعة رسائل لاحقاً
   addRecentMessage(jid, msg.key);
@@ -111,6 +115,7 @@ export async function messageHandler(sock, msg) {
     if (await handleMafiaNicknameRegistration(sock, jid, sender, trimmedText)) return;
     if (await handleMafiaCommand(sock, jid, sender, trimmedText)) return;
   }
+  if (await handleInteractiveDemoCommand(sock, jid, sender, trimmedText)) return;
   if (await handleDeveloperCommandGuide(sock, jid, sender, trimmedText)) return;
   if (await handleSamBotTokenCountCommand(sock, jid, sender, trimmedText)) return;
   if (await handleSamBotUsageCommand(sock, jid, sender, trimmedText)) return;
