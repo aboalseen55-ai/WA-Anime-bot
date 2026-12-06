@@ -55,6 +55,21 @@ test("general question: one reply, nobody routed", async () => {
   assert.match(calls.ask[0].history[0].text, /WhatsApp name: Omar/);
 });
 
+test("greets once: only the first reply may say hello; later turns are told not to greet again", async () => {
+  const sent = [];
+  const { handle, calls } = router([
+    { reply: "أهلاً عمر! كيف بقدر أساعدك؟", department: "", lang: "ar" },
+    { reply: "منقدم تصوير وتصميم.", department: "", lang: "ar" },
+  ]);
+  const at = Date.now();
+  await handle(sock(sent), message("مرحبا", { at }));
+  await handle(sock(sent), message("شو خدماتكم؟", { at: at + 1000 }));
+  assert.match(calls.ask[0].system, /greet .* only in your FIRST reply/);
+  assert.doesNotMatch(calls.ask[0].system, /already greeted/);
+  assert.match(calls.ask[1].system, /already greeted them/);
+  assert.match(buildStaffInstruction(CONFIG, { member: null, depts: [] }), /only in your FIRST reply/);
+});
+
 test("clear request: the department gets a summary with a ready link, the customer is told they'll be contacted", async () => {
   const sent = [];
   const { handle, calls } = router([

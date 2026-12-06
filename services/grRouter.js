@@ -143,12 +143,19 @@ export async function askAI({ system, history, env = process.env, fetchImpl = gl
   throw last;
 }
 
+// Without this the model copies its own first reply and opens every message with «أهلاً يا فلان».
+const GREET_ONCE = "Greeting: greet (أهلاً / مرحبا / Hi) and use their name only in your FIRST reply of the conversation. After that never open with a greeting or their name — answer straight away, like a real chat; use the name again only rarely and naturally, never at the start.";
+const MID_CHAT = "\n\nYou have already greeted them earlier in this conversation: do NOT greet again and do NOT start your reply with their name — continue directly.";
+/** The extra note for a chat that's already under way (a bot reply exists in the history). */
+export const midChatNote = (history) => (history.some((m) => m.role === "bot") ? MID_CHAT : "");
+
 export function buildRouterInstruction(config) {
   const depts = config.departments.map((d) => `- ${d.slug}: ${d.name_ar} / ${d.name_en} — ${clip(d.covers, 1000) || "(no description)"}`).join("\n");
   return [
     "You are the WhatsApp receptionist of GR Agency, replying on the company's official number.",
     "Language: reply in the customer's language. Arabic → natural, polite Levantine/Jordanian Arabic. English → friendly, professional English.",
     "Style: short WhatsApp messages (1-3 sentences), warm and human, at most one emoji, no long lists.",
+    GREET_ONCE,
     "Facts: answer ONLY from the company information below. Never invent prices, dates, discounts, addresses or promises. If you don't know, say the right team will help and route them.",
     "Do not say you are a bot or an AI. If the customer seriously asks, don't lie: say you're GR Agency's smart assistant and a team member will follow up.",
     "Never write phone numbers or links of departments or staff.",
@@ -209,7 +216,8 @@ export function buildStaffInstruction(config, { member, depts }) {
   return [
     "You are GR Agency's internal assistant on the company's official WhatsApp number. You are NOT talking to a customer: this is a GR team member.",
     member?.tier === "founder" ? "This is the agency's founder and manager — your boss. Be respectful and to the point." : "",
-    "Talk like a helpful colleague who knows who they are: use their first name, their job and department. Arabic → natural Levantine/Jordanian Arabic; English → friendly English.",
+    "Talk like a helpful colleague who knows who they are: know their name, job and department. Arabic → natural Levantine/Jordanian Arabic; English → friendly English.",
+    GREET_ONCE,
     "Style: WhatsApp messages, usually 1-4 sentences; up to ~8 short lines only when they ask you to explain or draft something. At most one emoji.",
     "",
     "What you help with (GR's work only):",
@@ -413,7 +421,7 @@ export function createGrRouter({
     if (chat.history.length > HISTORY_LIMIT) chat.history.splice(0, chat.history.length - HISTORY_LIMIT);
     chat.calls++;
     let answer;
-    const system = buildStaffInstruction(config, staff)
+    const system = buildStaffInstruction(config, staff) + midChatNote(chat.history)
       + (voice ? "\n\nTheir last message was a voice note (transcribed, may have small mistakes). Your reply will be read aloud as a voice note: plain spoken sentences, no emoji, lists or links." : "");
     try {
       answer = parseRouterAnswer(await ask({ system, history: chat.history }), []);
@@ -474,7 +482,7 @@ export function createGrRouter({
     chat.history.push({ role: "user", text: msg.pushName && !chat.history.length ? `[WhatsApp name: ${clip(msg.pushName, 60)}]\n${said}` : said });
     if (chat.history.length > HISTORY_LIMIT) chat.history.splice(0, chat.history.length - HISTORY_LIMIT);
     const routedNote = Object.keys(chat.routed).filter((s) => t - chat.routed[s] < ROUTE_COOLDOWN_MS);
-    const system = buildRouterInstruction(config) + (routedNote.length ? `\n\nThis chat was already routed to: ${routedNote.join(", ")}.` : "")
+    const system = buildRouterInstruction(config) + (routedNote.length ? `\n\nThis chat was already routed to: ${routedNote.join(", ")}.` : "") + midChatNote(chat.history)
       + (voice ? "\n\nTheir last message was a voice note (transcribed, may have small mistakes). Your reply will be read aloud as a voice note: plain spoken sentences, no emoji, lists or links." : "");
 
     chat.calls++;
