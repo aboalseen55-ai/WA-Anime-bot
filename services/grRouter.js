@@ -261,15 +261,8 @@ export function parseRouterAnswer(text, slugs = []) {
 }
 
 // ---------- messages ----------
-export function deptLink(phone, text) {
-  return `https://wa.me/${String(phone).replace(/\D/g, "")}?text=${encodeURIComponent(text)}`;
-}
-
-/** What the customer sends the department when they have to write first (their number is hidden from us). */
-export function prefilledText({ lang, name, topic, ref }) {
-  return lang === "en"
-    ? `Hello, I'm ${name || "a client"}. I contacted GR Agency on WhatsApp (${ref})${topic ? ` about: ${topic}` : ""}.`
-    : `مرحباً، معكم ${name || "عميل"}. تواصلت مع GR Agency على واتساب (${ref})${topic ? ` بخصوص: ${topic}` : ""}.`;
+export function deptLink(phone) {
+  return `https://wa.me/${String(phone).replace(/\D/g, "")}`;
 }
 
 /** The customer is told who will contact them. */
@@ -284,11 +277,11 @@ export function confirmText({ lang, dept, ref }) {
 /** Only when we can't hand the request over ourselves (hidden number, or the department's number failed): the customer writes first. */
 export function selfContactText({ lang, dept, link, ref }) {
   return lang === "en"
-    ? `👇 To reach our *${dept.name_en}* team directly, tap this link and send the ready message:
+    ? `👇 To reach our *${dept.name_en}* team directly, message them here and send your reference so they know your request:
 ${link}
 
 🔖 Your reference: ${ref}`
-    : `👇 حتى توصل لقسم *${dept.name_ar}* مباشرة، اضغط على الرابط وابعت الرسالة الجاهزة:
+    : `👇 حتى توصل لقسم *${dept.name_ar}* مباشرة، راسلهم على هالرابط وابعتلهم رقم طلبك حتى يعرفوا طلبك:
 ${link}
 
 🔖 رقم طلبك: ${ref}`;
@@ -474,7 +467,7 @@ export function createGrRouter({
     await sock.sendMessage(jid, {
       text: reported && phone
         ? confirmText({ lang: answer.lang, dept, ref })
-        : selfContactText({ lang: answer.lang, dept, ref, link: deptLink(dept.phone, prefilledText({ lang: answer.lang, name, topic: answer.topic, ref })) }),
+        : selfContactText({ lang: answer.lang, dept, ref, link: deptLink(dept.phone) }),
     });
     chat.routed[dept.slug] = t;
     return true;

@@ -82,7 +82,7 @@ test("if the department's number fails, the customer gets its link instead of wa
   const { handle } = router([{ reply: "تمام", department: "sales", summary: "x", lang: "ar" }]);
   await handle(failing, message("بدي عرض سعر"));
   assert.equal(sent.length, 2);
-  assert.match(sent[1][1], /https:\/\/wa\.me\/962790000010\?text=/);
+  assert.match(sent[1][1], /https:\/\/wa\.me\/962790000010$/m); // short: just the chat
 });
 
 test("the same department isn't handed over twice in a row", async () => {
@@ -106,7 +106,8 @@ test("hidden numbers (@lid) use WhatsApp's alternative id, or stay empty", async
   assert.equal(sent[1][0], "962790000020@s.whatsapp.net");
   assert.match(sent[1][1], /مخفي/);
   assert.equal(sent[2][0], "123456@lid"); // can't be reached by the department, so they get its link
-  assert.match(sent[2][1], /https:\/\/wa\.me\/962790000020\?text=/);
+  assert.match(sent[2][1], /https:\/\/wa\.me\/962790000020$/m);
+  assert.match(sent[2][1], /رقم طلبك/);
 });
 
 test("AI off, switched off in the dashboard, or failing: the short welcome reply instead", async () => {
