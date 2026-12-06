@@ -25,6 +25,7 @@ function router(answers, extra = {}) {
     ask: async (args) => { calls.ask.push(args); const a = answers.shift(); if (a instanceof Error) throw a; return JSON.stringify(a); },
     route: async (body) => { calls.route.push(body); return { ok: true, ref: "GR-TEST01" }; },
     fallback: async () => { calls.fallback++; return true; },
+    voiceOn: () => false,
     ...extra,
   });
   return { handle, calls };
@@ -261,6 +262,45 @@ test("in a disappearing chat the replies disappear too; reports to the departmen
   await handle(s, { ...message(""), message: { protocolMessage: { type: 3, ephemeralExpiration: 0 } } });
   await handle(s, message("شكراً"));
   assert.equal(sent[0]?.[1], undefined); // timer turned off: normal messages again
+});
+
+test("a customer's voice note is heard and answered with a voice note; the hand-over stays text", async () => {
+  const sent = [];
+  const s = { sendMessage: async (jid, m) => { sent.push([jid, m.text ?? (m.ptt ? "<voice>" : "?")]); } };
+  const heard = [];
+  const { handle, calls } = router([{ reply: "أكيد، رح أحوّلك للمبيعات 😊", department: "sales", summary: "بده عرض سعر لفيديو", lang: "ar" }], {
+    voiceOn: () => true,
+    hear: async (_sock, _msg, audio) => { heard.push(audio.seconds); return "بدي عرض سعر لفيديو إعلاني"; },
+    speak: async (text) => ({ audio: Buffer.from(text), mimetype: "audio/ogg; codecs=opus", ptt: true }),
+  });
+  await handle(s, { ...message(""), message: { audioMessage: { seconds: 7, ptt: true } } });
+  assert.deepEqual(heard, [7]);
+  assert.match(calls.ask[0].history[0].text, /\[voice note\] بدي عرض سعر/);
+  assert.match(calls.ask[0].system, /read aloud as a voice note/);
+  assert.equal(sent[0][1], "<voice>");
+  assert.match(sent[1][1], /عميل جديد/); // department report: text
+  assert.match(sent[2][1], /رقم طلبك/); // confirmation with the reference: text
+});
+
+test("voice notes: no transcript or no voice back falls back to text", async () => {
+  const sent = [];
+  let r = router([], { voiceOn: () => true, hear: async () => "" });
+  await r.handle(sock(sent), { ...message(""), message: { audioMessage: { seconds: 5 } } });
+  assert.match(sent[0][1], /رسالة نصية/);
+  assert.equal(r.calls.ask.length, 0);
+
+  r = router([{ reply: "أهلين", lang: "ar" }], { voiceOn: () => true, hear: async () => "مرحبا", speak: async () => null });
+  await r.handle(sock(sent), { ...message("", { jid: "962790000077@s.whatsapp.net" }), message: { audioMessage: { seconds: 3 } } });
+  assert.equal(sent.at(-1)[1], "أهلين");
+});
+
+test("ElevenLabs off, or a team member's voice note: asked to write as before", async () => {
+  const sent = [];
+  let heard = 0;
+  const r = router([], { voiceOn: () => true, getConfig: async () => TEAM, hear: async () => { heard++; return "x"; } });
+  await r.handle(sock(sent), { ...message("", { jid: "962795550002@s.whatsapp.net" }), message: { audioMessage: { seconds: 3 } } });
+  assert.equal(heard, 0);
+  assert.match(sent[0][1], /رسالة نصية/);
 });
 
 test("calls to the website are signed over timestamp.body", async () => {

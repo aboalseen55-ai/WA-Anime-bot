@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { handleGrIncoming, wasRecentlyConfirmed, refFor } from "./grHook.js";
+import { speak as speakVoice, transcribeVoiceNote, voiceRepliesOn } from "./grVoice.js";
 
 // GR Agency's number (BOT_MODE=gr): a smart receptionist.
 // Whoever writes in gets an answer in their own language from what GR's dashboard tells the bot (bot_settings.knowledge).
@@ -362,6 +363,10 @@ export function createGrRouter({
   route = (body) => callSite({ action: "route", ...body }),
   hasAI = () => Boolean(aiProvider()),
   fallback = handleGrIncoming,
+  // customers' voice notes (ElevenLabs): heard, and answered with a voice note
+  voiceOn = () => voiceRepliesOn(),
+  hear = (sock, msg, audio) => transcribeVoiceNote(sock, msg, audio),
+  speak = speakVoice,
   now = () => Date.now(),
 } = {}) {
   const chats = new Map();
@@ -443,7 +448,10 @@ export function createGrRouter({
     const chat = chatFor(jid, t);
     if (chat.calls >= MAX_AI_PER_CHAT_PER_DAY) return fallback(sock, msg, { now: t });
 
-    const text = clip(textOf(msg.message), 2000);
+    let text = clip(textOf(msg.message), 2000);
+    const audio = !text && voiceOn() ? unwrap(msg.message).audioMessage : null;
+    if (audio) text = clip(await hear(sock, msg, audio), 2000);
+    const voice = Boolean(audio && text);
     if (!text) {
       if (!chat.askedText) {
         chat.askedText = true;
@@ -452,10 +460,12 @@ export function createGrRouter({
       return true;
     }
 
-    chat.history.push({ role: "user", text: msg.pushName && !chat.history.length ? `[WhatsApp name: ${clip(msg.pushName, 60)}]\n${text}` : text });
+    const said = voice ? `[voice note] ${text}` : text;
+    chat.history.push({ role: "user", text: msg.pushName && !chat.history.length ? `[WhatsApp name: ${clip(msg.pushName, 60)}]\n${said}` : said });
     if (chat.history.length > HISTORY_LIMIT) chat.history.splice(0, chat.history.length - HISTORY_LIMIT);
     const routedNote = Object.keys(chat.routed).filter((s) => t - chat.routed[s] < ROUTE_COOLDOWN_MS);
-    const system = buildRouterInstruction(config) + (routedNote.length ? `\n\nThis chat was already routed to: ${routedNote.join(", ")}.` : "");
+    const system = buildRouterInstruction(config) + (routedNote.length ? `\n\nThis chat was already routed to: ${routedNote.join(", ")}.` : "")
+      + (voice ? "\n\nTheir last message was a voice note (transcribed, may have small mistakes). Your reply will be read aloud as a voice note: plain spoken sentences, no emoji, lists or links." : "");
 
     chat.calls++;
     let answer;
@@ -469,7 +479,11 @@ export function createGrRouter({
       return fallback(sock, msg, { now: t });
     }
 
-    await sock.sendMessage(jid, { text: answer.reply });
+    let note = null;
+    if (voice) {
+      try { note = await speak(answer.reply); } catch (error) { console.warn("GR voice reply failed:", error?.message); }
+    }
+    await sock.sendMessage(jid, note || { text: answer.reply });
     chat.history.push({ role: "bot", text: answer.reply });
 
     const dept = answer.department && config.departments.find((d) => d.slug === answer.department);
