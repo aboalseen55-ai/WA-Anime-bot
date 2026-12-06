@@ -400,17 +400,23 @@ export function createGrRouter({
       if (!chat.toldOff) { chat.toldOff = true; await sock.sendMessage(jid, { text: STAFF_OFF }); }
       return true;
     }
-    const text = clip(textOf(msg.message), 2000);
+    let text = clip(textOf(msg.message), 2000);
+    // the manager (founder) can talk by voice too; other team members are asked to write
+    const audio = !text && staff.member?.tier === "founder" && voiceOn() ? unwrap(msg.message).audioMessage : null;
+    if (audio) text = clip(await hear(sock, msg, audio), 2000);
+    const voice = Boolean(audio && text);
     if (!text) {
       if (!chat.askedText) { chat.askedText = true; await sock.sendMessage(jid, { text: WRITE_TEXT }); }
       return true;
     }
-    chat.history.push({ role: "user", text });
+    chat.history.push({ role: "user", text: voice ? `[voice note] ${text}` : text });
     if (chat.history.length > HISTORY_LIMIT) chat.history.splice(0, chat.history.length - HISTORY_LIMIT);
     chat.calls++;
     let answer;
+    const system = buildStaffInstruction(config, staff)
+      + (voice ? "\n\nTheir last message was a voice note (transcribed, may have small mistakes). Your reply will be read aloud as a voice note: plain spoken sentences, no emoji, lists or links." : "");
     try {
-      answer = parseRouterAnswer(await ask({ system: buildStaffInstruction(config, staff), history: chat.history }), []);
+      answer = parseRouterAnswer(await ask({ system, history: chat.history }), []);
     } catch (error) {
       console.warn("GR staff AI failed:", error?.message);
     }
@@ -420,7 +426,11 @@ export function createGrRouter({
       return true;
     }
     chat.toldOff = false;
-    await sock.sendMessage(jid, { text: answer.reply });
+    let note = null;
+    if (voice) {
+      try { note = await speak(answer.reply); } catch (error) { console.warn("GR voice reply failed:", error?.message); }
+    }
+    await sock.sendMessage(jid, note || { text: answer.reply });
     chat.history.push({ role: "bot", text: answer.reply });
     return true;
   }

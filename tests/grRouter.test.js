@@ -303,6 +303,23 @@ test("ElevenLabs off, or a team member's voice note: asked to write as before", 
   assert.match(sent[0][1], /رسالة نصية/);
 });
 
+test("the manager's voice note is heard and answered by voice", async () => {
+  const sent = [];
+  const s = { sendMessage: async (jid, m) => { sent.push([jid, m.text ?? (m.ptt ? "<voice>" : "?")]); } };
+  const { handle, calls } = router([{ reply: "أكيد يا سامر، هاي أفكار للحملة.", lang: "ar" }], {
+    voiceOn: () => true,
+    getConfig: async () => TEAM,
+    hear: async () => "اعطيني أفكار لحملة العطور",
+    speak: async (text) => ({ audio: Buffer.from(text), mimetype: "audio/ogg; codecs=opus", ptt: true }),
+  });
+  await handle(s, { ...message("", { jid: "962795550001@s.whatsapp.net" }), message: { audioMessage: { seconds: 6, ptt: true } } });
+  assert.match(calls.ask[0].system, /founder and manager/);
+  assert.match(calls.ask[0].system, /read aloud as a voice note/);
+  assert.equal(calls.ask[0].history[0].text, "[voice note] اعطيني أفكار لحملة العطور");
+  assert.deepEqual(sent, [["962795550001@s.whatsapp.net", "<voice>"]]);
+  assert.equal(calls.route.length, 0);
+});
+
 test("calls to the website are signed over timestamp.body", async () => {
   let seen;
   const fetchImpl = async (url, init) => { seen = { url, init }; return new Response(JSON.stringify({ ok: true, ref: "GR-X" }), { status: 200 }); };
