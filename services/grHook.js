@@ -8,7 +8,7 @@ import { DEVELOPER_JID } from "../config.js";
 //   X-GR-Timestamp: unix seconds      X-GR-Signature: sha256=<hex>
 // The bot then:
 //   1. sends the person a confirmation on WhatsApp, in their language (ar/en), and
-//   2. sends a report to the people in charge at GR (GR_NOTIFY_JIDS, comma-separated).
+//   2. sends a report to GR's HR number (set in the GR dashboard; else GR_NOTIFY_JIDS, comma-separated).
 // It answers { ok, ref, delivered } — `ref` is the request number shown to the person on the site,
 // `delivered` is false when the number is not on WhatsApp (the team still gets the report).
 
@@ -181,18 +181,42 @@ export function validateSubmission(sub) {
   return null;
 }
 
+function toJids(list) {
+  return String(list || "")
+    .split(",")
+    .map((j) => j.trim())
+    .filter(Boolean)
+    .map((j) => (j.includes("@") ? j : `${j.replace(/\D/g, "")}@s.whatsapp.net`))
+    .filter((j) => !j.startsWith("@"));
+}
+
+let sharedConfig = null;
+async function defaultDepartments() {
+  if (!sharedConfig) sharedConfig = (await import("./grRouter.js")).createConfigLoader();
+  return (await sharedConfig())?.departments || [];
+}
+
 /** Returns a request handler; it answers only /hooks/gr and returns false for anything else. */
 export function createGrHook({
   getSock,
   secret = process.env.GR_HOOK_SECRET,
   notify = process.env.GR_NOTIFY_JIDS,
+  getDepartments = defaultDepartments,
   now = () => Date.now(),
 }) {
-  const recipients = String(notify || DEVELOPER_JID)
-    .split(",")
-    .map((j) => j.trim())
-    .filter(Boolean)
-    .map((j) => (j.includes("@") ? j : `${j.replace(/\D/g, "")}@s.whatsapp.net`));
+  const fallback = toJids(notify || DEVELOPER_JID);
+  // Reports go to the HR department's number from the GR dashboard ("بوت واتساب" page), so changing it there is enough.
+  // If the site can't be reached or HR has no number, they go to GR_NOTIFY_JIDS (or the developer).
+  const recipients = async () => {
+    try {
+      const hr = ((await getDepartments()) || []).find((d) => d?.slug === "hr" && d?.phone);
+      const jids = hr ? toJids(hr.phone) : [];
+      if (jids.length) return jids;
+    } catch (error) {
+      console.warn("GR departments lookup failed:", error?.message);
+    }
+    return fallback;
+  };
   const seen = new Map(); // submission id → response, so a retry gets the same answer and no duplicate
   const perPhone = new Map(); // digits → [timestamps]
   let windowStart = now();
@@ -265,7 +289,7 @@ export function createGrHook({
         }
       }
       const report = formatReport(sub, ref, phone, delivered);
-      for (const jid of recipients) await sock.sendMessage(jid, { text: report });
+      for (const jid of await recipients()) await sock.sendMessage(jid, { text: report });
     } catch (error) {
       console.warn("GR report failed:", error?.message);
       if (!delivered) return reply(res, 503, { error: "send failed" }), true;
@@ -308,4 +332,46 @@ export async function handleGrIncoming(sock, msg, { now = Date.now(), hours = Nu
   const text = msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
   await sock.sendMessage(jid, { text: autoReplyText(text) });
   return true;
+}
+
+// ---------- linking GR's number from the website dashboard ----------
+// The GR dashboard (gr-agency-website /api/admin/whatsapp, admins only) shows the QR so the number can be linked
+// without opening this bot's own panel. POST /hooks/gr/whatsapp, signed exactly like /hooks/gr, body:
+//   { "to": "whatsapp", "action": "status" } → { status: "connected" | "qr" | "waiting", image?, expiresIn? }
+//   { "to": "whatsapp", "action": "logout" } → unlinks the number; a new QR follows within seconds
+// "to" ties the signature to this endpoint, so a signed message meant for anywhere else can't be replayed here.
+export function createGrWhatsappHook({ getStatus, getPairing, onLogout, secret = process.env.GR_HOOK_SECRET, now = () => Date.now() }) {
+  let lastLogout = 0;
+  return async (req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname !== "/hooks/gr/whatsapp") return false;
+    if (req.method !== "POST") return reply(res, 405, { error: "POST only" }), true;
+    if (!secret) return reply(res, 503, { error: "not configured" }), true;
+    let raw = "";
+    try { raw = await readBody(req); } catch { return reply(res, 413, { error: "too large" }), true; }
+    const timestamp = String(req.headers["x-gr-timestamp"] || "");
+    const skew = Math.abs(now() / 1000 - Number(timestamp));
+    if (!timestamp || !Number.isFinite(skew) || skew > MAX_SKEW_SECONDS) return reply(res, 401, { error: "stale" }), true;
+    if (!validSignature(secret, timestamp, raw, req.headers["x-gr-signature"])) return reply(res, 401, { error: "bad signature" }), true;
+    let body;
+    try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: "bad body" }), true; }
+    if (body?.to !== "whatsapp") return reply(res, 400, { error: "bad target" }), true;
+
+    if (body.action === "status") {
+      const snap = getPairing(getStatus());
+      const out = { status: snap.status };
+      if (snap.status === "qr") Object.assign(out, { id: snap.id, image: snap.image, expiresIn: snap.expiresIn });
+      res.setHeader("Cache-Control", "no-store");
+      return reply(res, 200, out), true;
+    }
+    if (body.action === "logout") {
+      // one unlink at a time: a double click shouldn't throw away the QR that the first one produced
+      if (now() - lastLogout < 15000) return reply(res, 429, { error: "wait" }), true;
+      lastLogout = now();
+      try { await onLogout(); } catch (error) { console.warn("GR unlink failed:", error?.message); return reply(res, 503, { error: "unlink failed" }), true; }
+      console.log("🔌 GR number unlinked from the website dashboard; a new QR will follow.");
+      return reply(res, 200, { ok: true }), true;
+    }
+    return reply(res, 400, { error: "bad action" }), true;
+  };
 }

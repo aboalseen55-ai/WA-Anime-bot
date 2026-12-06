@@ -40,6 +40,8 @@ try {
   }
 
   await mongoose.connect(mongoUri, {
+    // a second bot (e.g. GR's number) can share the same cluster with its own database
+    ...(process.env.MONGO_DB_NAME ? { dbName: process.env.MONGO_DB_NAME } : {}),
     serverSelectionTimeoutMS: 20000,
     socketTimeoutMS: 20000,
     retryWrites: true,
@@ -153,6 +155,12 @@ startDashboardServer({
       scheduleDailyReports(activeSock);
       scheduleDailyQuranReminders(activeSock);
     }
+  },
+  // unlink the number (from the GR website dashboard): WhatsApp answers "logged out", the session is
+  // cleared below and a fresh QR is produced for the next number
+  onWhatsappLogout: async () => {
+    if (!activeSock) throw new Error("not running");
+    await activeSock.logout();
   },
   onRestart: async () => {
     if (activeSock?.ws?.close) {

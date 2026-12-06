@@ -1,0 +1,370 @@
+import crypto from "node:crypto";
+import { handleGrIncoming, wasRecentlyConfirmed, refFor } from "./grHook.js";
+
+// GR Agency's number (BOT_MODE=gr): a smart receptionist.
+// Whoever writes in gets an answer in their own language from what GR's dashboard tells the bot (bot_settings.knowledge).
+// When they need a person, the bot sends the right department a summary on the department's own number, tells the person
+// that department will contact them soon, and the chat is saved in the dashboard's contact requests.
+//
+// The departments, their numbers and the knowledge come from the website (POST /api/bot, signed with GR_HOOK_SECRET),
+// so they're edited from the dashboard ("WhatsApp bot" page) and the bot picks changes up within a few minutes.
+//
+// Env:  GR_HOOK_SECRET   same value as on the website
+//       GR_SITE_API      default https://www.gr-agency.com/api/bot
+//       GEMINI_API_KEY and/or OPENAI_API_KEY      GR_AI_PROVIDER = gemini | openai (default: Gemini when its key is set)
+//       GR_AI_MODEL      optional model override for the chosen provider
+// With no AI key, the website switch turned off, or the website unreachable, the bot falls back to the short welcome reply.
+
+const CONFIG_TTL_MS = 3 * 60 * 1000;
+const HISTORY_LIMIT = 12;
+const NEW_CHAT_GAP_MS = 12 * 60 * 60 * 1000;
+const ROUTE_COOLDOWN_MS = 12 * 60 * 60 * 1000;
+const MAX_AI_PER_CHAT_PER_DAY = 40;
+const MAX_FRESH_MS = 5 * 60 * 1000;
+const CHAT_LIMIT = 2000;
+const DAY = 24 * 60 * 60 * 1000;
+
+const clip = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+
+// ---------- website API ----------
+export function siteApiUrl() {
+  return process.env.GR_SITE_API || "https://www.gr-agency.com/api/bot";
+}
+
+export function signBody(secret, timestamp, raw) {
+  return crypto.createHmac("sha256", secret).update(`${timestamp}.${raw}`).digest("hex");
+}
+
+/** POSTs a signed call to the website. Throws on anything but 2xx. */
+export async function callSite(body, { url = siteApiUrl(), secret = process.env.GR_HOOK_SECRET, fetchImpl = globalThis.fetch, now = Date.now() } = {}) {
+  if (!secret) throw new Error("GR_HOOK_SECRET not set");
+  const raw = JSON.stringify(body);
+  const ts = String(Math.floor(now / 1000));
+  const r = await fetchImpl(url, {
+    method: "POST",
+    // text, so the website gets the exact bytes that were signed
+    headers: { "Content-Type": "text/plain; charset=utf-8", "X-GR-Timestamp": ts, "X-GR-Signature": `sha256=${signBody(secret, ts, raw)}` },
+    body: raw,
+    signal: AbortSignal.timeout(10000),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`site ${r.status} ${data?.error || ""}`.trim());
+  return data;
+}
+
+/** Cached config from the website; on failure keeps the last good copy. */
+export function createConfigLoader({ call = callSite, now = () => Date.now(), ttl = CONFIG_TTL_MS } = {}) {
+  let cached = null;
+  let at = 0;
+  return async () => {
+    if (cached && now() - at < ttl) return cached;
+    try {
+      const data = await call({ action: "config" });
+      cached = {
+        enabled: data.enabled !== false,
+        knowledge: String(data.knowledge || ""),
+        departments: (Array.isArray(data.departments) ? data.departments : []).filter((d) => d?.slug && d?.phone),
+      };
+      at = now();
+    } catch (error) {
+      console.warn("GR config fetch failed:", error?.message);
+      at = now() - ttl + 30000; // try again in 30s, meanwhile use what we had
+    }
+    return cached;
+  };
+}
+
+// ---------- AI ----------
+export function aiProvider(env = process.env) {
+  const want = String(env.GR_AI_PROVIDER || "").toLowerCase();
+  if (want === "openai" && env.OPENAI_API_KEY) return "openai";
+  if (want === "gemini" && (env.GEMINI_API_KEY || env.GOOGLE_API_KEY)) return "gemini";
+  if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) return "gemini";
+  if (env.OPENAI_API_KEY) return "openai";
+  return null;
+}
+
+async function askOpenAI({ system, history, env, fetchImpl }) {
+  const r = await fetchImpl("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: env.GR_AI_MODEL && aiProvider(env) === "openai" ? env.GR_AI_MODEL : env.OPENAI_MODEL || "gpt-4o-mini",
+      temperature: 0.3,
+      max_tokens: 700,
+      response_format: { type: "json_object" },
+      messages: [{ role: "system", content: system }, ...history.map((m) => ({ role: m.role === "bot" ? "assistant" : "user", content: m.text }))],
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`openai ${r.status} ${data?.error?.message || ""}`.trim());
+  return String(data?.choices?.[0]?.message?.content || "");
+}
+
+async function askGemini({ system, history, env, fetchImpl }) {
+  const model = env.GR_AI_MODEL && aiProvider(env) === "gemini" ? env.GR_AI_MODEL : env.GEMINI_MODEL || "gemini-3.1-flash-lite";
+  const r = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: { "x-goog-api-key": env.GEMINI_API_KEY || env.GOOGLE_API_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: history.map((m) => ({ role: m.role === "bot" ? "model" : "user", parts: [{ text: m.text }] })),
+      generationConfig: { temperature: 0.3, maxOutputTokens: 700, responseMimeType: "application/json" },
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`gemini ${r.status} ${data?.error?.message || ""}`.trim());
+  return (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+}
+
+/** Asks the chosen provider; if it fails and the other one has a key, tries that. */
+export async function askAI({ system, history, env = process.env, fetchImpl = globalThis.fetch }) {
+  const first = aiProvider(env);
+  if (!first) throw new Error("no AI key");
+  const order = [first, first === "gemini" ? "openai" : "gemini"].filter((p) => (p === "openai" ? env.OPENAI_API_KEY : env.GEMINI_API_KEY || env.GOOGLE_API_KEY));
+  let last;
+  for (const p of order) {
+    try {
+      return await (p === "openai" ? askOpenAI : askGemini)({ system, history, env, fetchImpl });
+    } catch (error) {
+      last = error;
+      console.warn(`GR AI (${p}) failed:`, error?.message);
+    }
+  }
+  throw last;
+}
+
+export function buildRouterInstruction(config) {
+  const depts = config.departments.map((d) => `- ${d.slug}: ${d.name_ar} / ${d.name_en} — ${clip(d.covers, 1000) || "(no description)"}`).join("\n");
+  return [
+    "You are the WhatsApp receptionist of GR Agency, replying on the company's official number.",
+    "Language: reply in the customer's language. Arabic → natural, polite Levantine/Jordanian Arabic. English → friendly, professional English.",
+    "Style: short WhatsApp messages (1-3 sentences), warm and human, at most one emoji, no long lists.",
+    "Facts: answer ONLY from the company information below. Never invent prices, dates, discounts, addresses or promises. If you don't know, say the right team will help and route them.",
+    "Do not say you are a bot or an AI. If the customer seriously asks, don't lie: say you're GR Agency's smart assistant and a team member will follow up.",
+    "Never write phone numbers or links of departments or staff.",
+    "",
+    "Routing: set \"department\" to one of the codes below ONLY when the person needs a human from that department AND you know at least what they want",
+    "(e.g. a project or a quote, applying for or following up on a job, a complaint, an invoice). If what they want isn't clear yet, ask ONE short question and leave department empty.",
+    "General questions (what services you offer, where you are, how to apply) → answer from the information, department empty.",
+    "Job seekers asking to apply → point them to the careers page link from the information; route to HR only if they need a person (follow-up, internship question, etc.).",
+    "When you set a department, your reply should tell them you're passing their request to that department (by its name) — the system then confirms it with their reference number, so don't promise times.",
+    "Don't route the same chat again to a department you already routed it to unless they ask for something new.",
+    "",
+    "Return ONLY JSON:",
+    '{"reply": "...", "department": "" , "topic": "", "summary": "", "name": "", "lang": "ar"}',
+    "- topic: a few words in the customer's language describing what they want.",
+    "- summary: 1-3 sentences in Arabic for the department: who, what they want, every detail they gave (service, dates, budget, links).",
+    "- name: the customer's name if they said it or it's clear from their WhatsApp name, else \"\".",
+    "- lang: \"ar\" or \"en\" — the language they write in.",
+    "",
+    "=== Departments (code: name — what they handle) ===",
+    depts || "(none available right now — never set department)",
+    "",
+    "=== Company information ===",
+    clip(config.knowledge, 8000) || "(none)",
+  ].join("\n");
+}
+
+/** Safe read of the model's JSON. Unknown departments become "". */
+export function parseRouterAnswer(text, slugs = []) {
+  let raw = String(text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+  const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
+  if (start >= 0 && end > start) raw = raw.slice(start, end + 1);
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const department = slugs.includes(String(data.department || "").trim()) ? String(data.department).trim() : "";
+  return {
+    reply: String(data.reply || "").trim().slice(0, 1500),
+    department,
+    topic: clip(data.topic, 120),
+    summary: String(data.summary || "").trim().slice(0, 2000),
+    name: clip(data.name, 80),
+    lang: data.lang === "en" ? "en" : "ar",
+  };
+}
+
+// ---------- messages ----------
+export function deptLink(phone, text) {
+  return `https://wa.me/${String(phone).replace(/\D/g, "")}?text=${encodeURIComponent(text)}`;
+}
+
+/** What the customer sends the department when they have to write first (their number is hidden from us). */
+export function prefilledText({ lang, name, topic, ref }) {
+  return lang === "en"
+    ? `Hello, I'm ${name || "a client"}. I contacted GR Agency on WhatsApp (${ref})${topic ? ` about: ${topic}` : ""}.`
+    : `مرحباً، معكم ${name || "عميل"}. تواصلت مع GR Agency على واتساب (${ref})${topic ? ` بخصوص: ${topic}` : ""}.`;
+}
+
+/** The customer is told who will contact them. */
+export function confirmText({ lang, dept, ref }) {
+  return lang === "en"
+    ? `✅ Your request has been passed to our *${dept.name_en}* team, and they'll contact you on this number as soon as possible.
+🔖 Your reference: ${ref}`
+    : `✅ تم تحويل طلبك لقسم *${dept.name_ar}*، ورح يتواصلوا معك على هاد الرقم بأقرب وقت.
+🔖 رقم طلبك: ${ref}`;
+}
+
+/** Only when we can't hand the request over ourselves (hidden number, or the department's number failed): the customer writes first. */
+export function selfContactText({ lang, dept, link, ref }) {
+  return lang === "en"
+    ? `👇 To reach our *${dept.name_en}* team directly, tap this link and send the ready message:
+${link}
+
+🔖 Your reference: ${ref}`
+    : `👇 حتى توصل لقسم *${dept.name_ar}* مباشرة، اضغط على الرابط وابعت الرسالة الجاهزة:
+${link}
+
+🔖 رقم طلبك: ${ref}`;
+}
+
+/** The department's own greeting, ready in the link of the report. */
+export function departmentGreeting({ lang, dept, name, ref }) {
+  const first = String(name || "").split(" ")[0];
+  return lang === "en"
+    ? `Hello${first ? ` ${first}` : ""}, this is the ${dept.name_en} team at GR Agency about your request ${ref}.`
+    : `مرحباً${first ? ` ${first}` : ""}، معك قسم ${dept.name_ar} من GR Agency بخصوص طلبك ${ref}.`;
+}
+
+export function departmentReport({ dept, name, pushName, phone, summary, ref, lang }) {
+  const who = name || pushName;
+  return [
+    `📞 *عميل جديد لقسم ${dept.name_ar}* — بوت GR`,
+    "",
+    `👤 الاسم: ${who || "—"}`,
+    phone ? `📱 الرقم: +${phone}` : "📱 الرقم: مخفي — بعتناله رابط رقمكم حتى يراسلكم هو",
+    "",
+    "📝 الطلب:",
+    summary || "—",
+    "",
+    `🔖 ${ref} · 🌐 ${lang === "en" ? "English" : "عربي"}`,
+    ...(phone
+      ? ["قلناله إنكم رح تتواصلوا معه بأقرب وقت. اضغطوا هون وابعتوا الرسالة الجاهزة 👇", deptLink(phone, departmentGreeting({ lang, dept, name: who, ref }))]
+      : []),
+  ].join("\n");
+}
+
+const textOf = (m = {}) => m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption || m.videoMessage?.caption || m.documentMessage?.caption || "";
+
+/** The person's real number: private chats may arrive as @lid, so try WhatsApp's alternatives. */
+export function phoneOf(msg) {
+  for (const jid of [msg?.key?.remoteJid, msg?.key?.remoteJidAlt, msg?.key?.senderPn]) {
+    const m = /^(\d{8,15})@s\.whatsapp\.net$/.exec(String(jid || ""));
+    if (m) return m[1];
+  }
+  return "";
+}
+
+// no text to read (voice note, sticker…): we can't tell the language, so ask in both
+const WRITE_TEXT = "أهلاً 👋 ممكن تكتبلي طلبك برسالة نصية؟ هيك بقدر أساعدك فوراً.\nHi 👋 Could you write your request as a text message? That way I can help you right away.";
+
+// ---------- the router ----------
+export function createGrRouter({
+  getConfig = createConfigLoader(),
+  ask = (args) => askAI(args),
+  route = (body) => callSite({ action: "route", ...body }),
+  hasAI = () => Boolean(aiProvider()),
+  fallback = handleGrIncoming,
+  now = () => Date.now(),
+} = {}) {
+  const chats = new Map();
+
+  const chatFor = (jid, t) => {
+    let c = chats.get(jid);
+    if (!c || t - c.last > NEW_CHAT_GAP_MS) {
+      c = { history: [], last: t, routed: c?.routed || {}, day: c?.day || 0, calls: c?.calls || 0 };
+      chats.set(jid, c);
+      if (chats.size > CHAT_LIMIT) chats.delete(chats.keys().next().value);
+    }
+    if (t - c.day > DAY) { c.day = t; c.calls = 0; }
+    c.last = t;
+    return c;
+  };
+
+  return async function handleGrMessage(sock, msg) {
+    const jid = msg?.key?.remoteJid || "";
+    if (msg?.key?.fromMe || !jid || jid.endsWith("@g.us") || jid.endsWith("@broadcast") || jid.endsWith("@newsletter")) return false;
+    const t = now();
+    const sentAt = Number(msg.messageTimestamp || 0) * 1000;
+    if (sentAt && t - sentAt > MAX_FRESH_MS) return false; // replayed after a reconnect
+    if (wasRecentlyConfirmed(jid, t)) return false; // just got a website confirmation: the team follows up
+
+    const config = hasAI() ? await getConfig() : null;
+    if (!config?.enabled) return fallback(sock, msg, { now: t });
+
+    const chat = chatFor(jid, t);
+    if (chat.calls >= MAX_AI_PER_CHAT_PER_DAY) return fallback(sock, msg, { now: t });
+
+    const text = clip(textOf(msg.message), 2000);
+    if (!text) {
+      if (!chat.askedText) {
+        chat.askedText = true;
+        await sock.sendMessage(jid, { text: WRITE_TEXT });
+      }
+      return true;
+    }
+
+    chat.history.push({ role: "user", text: msg.pushName && !chat.history.length ? `[WhatsApp name: ${clip(msg.pushName, 60)}]\n${text}` : text });
+    if (chat.history.length > HISTORY_LIMIT) chat.history.splice(0, chat.history.length - HISTORY_LIMIT);
+    const routedNote = Object.keys(chat.routed).filter((s) => t - chat.routed[s] < ROUTE_COOLDOWN_MS);
+    const system = buildRouterInstruction(config) + (routedNote.length ? `\n\nThis chat was already routed to: ${routedNote.join(", ")}.` : "");
+
+    chat.calls++;
+    let answer;
+    try {
+      answer = parseRouterAnswer(await ask({ system, history: chat.history }), config.departments.map((d) => d.slug));
+    } catch (error) {
+      console.warn("GR router AI failed:", error?.message);
+    }
+    if (!answer || !answer.reply) {
+      chat.history.pop();
+      return fallback(sock, msg, { now: t });
+    }
+
+    await sock.sendMessage(jid, { text: answer.reply });
+    chat.history.push({ role: "bot", text: answer.reply });
+
+    const dept = answer.department && config.departments.find((d) => d.slug === answer.department);
+    if (!dept || t - (chat.routed[dept.slug] || 0) < ROUTE_COOLDOWN_MS) return true;
+
+    const phone = phoneOf(msg);
+    const id = `wa-${phone || jid.split("@")[0]}-${dept.slug}-${t}`;
+    let ref = refFor(id);
+    try {
+      const saved = await route({ id, name: answer.name || clip(msg.pushName, 80), phone, lang: answer.lang, department: dept.slug, summary: answer.summary || text });
+      if (saved?.ref) ref = saved.ref;
+    } catch (error) {
+      console.warn("GR route save failed:", error?.message); // still hand them over
+    }
+    const name = answer.name || clip(msg.pushName, 80);
+    let reported = false;
+    try {
+      await sock.sendMessage(`${dept.phone.replace(/\D/g, "")}@s.whatsapp.net`, {
+        text: departmentReport({ dept, name: answer.name, pushName: clip(msg.pushName, 80), phone, summary: answer.summary || text, ref, lang: answer.lang }),
+      });
+      reported = true;
+    } catch (error) {
+      console.warn("GR department report failed:", error?.message);
+    }
+    // the department contacts them; only if it can't (hidden number, report failed) do they get the department's link
+    await sock.sendMessage(jid, {
+      text: reported && phone
+        ? confirmText({ lang: answer.lang, dept, ref })
+        : selfContactText({ lang: answer.lang, dept, ref, link: deptLink(dept.phone, prefilledText({ lang: answer.lang, name, topic: answer.topic, ref })) }),
+    });
+    chat.routed[dept.slug] = t;
+    return true;
+  };
+}
+
+let defaultRouter;
+export function handleGrMessage(sock, msg) {
+  defaultRouter ||= createGrRouter();
+  return defaultRouter(sock, msg);
+}

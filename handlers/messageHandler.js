@@ -15,7 +15,7 @@ import { handleDashboardAutoLink } from "../services/dashboardRuntime.js";
 import { handleAssistantText } from "../utils/assistantText.js";
 import { handleVoicePickReply } from "../utils/voiceReplies.js";
 import { funEnabled, personalEnabled, grMode } from '../services/botMode.js';
-import { handleGrIncoming } from '../services/grHook.js';
+import { handleGrMessage } from '../services/grRouter.js';
 import { handleFirstContact } from "../utils/assistantHome.js";
 import { handleMediaAssistant } from "../utils/mediaAssistant.js";
 import { enforceGroupProtection, recordGroupMessage } from "../utils/groupTools.js";
@@ -51,9 +51,10 @@ export async function messageHandler(sock, msg) {
   if (!featureEnabled('replies')) return;
   if (!msg.message) return;
 
-  // GR Agency's number talks to clients: no Sam, games or commands — only a short welcome reply
+  // GR Agency's number talks to clients: no Sam, games or commands — a smart receptionist that sends
+  // people to the right department (services/grRouter.js), or a short welcome reply when the AI is off
   if (grMode()) {
-    await handleGrIncoming(sock, msg);
+    await handleGrMessage(sock, msg);
     return;
   }
 

@@ -117,8 +117,9 @@ test('media assistant ignores group media without a command and hints on a bare 
   assert.equal(await handleMediaAssistant(sock, captionCommand, ''), false);
 });
 
-test('a group voice note that replies to Sam is answered, other group voices are ignored', async () => {
+test('a group voice note that replies to Sam is answered, other group voices are ignored', async t => {
   setControlSnapshot([]);
+  fakeProfiles(t); // the reply counts against the person's daily quota: keep it off the real database
   const sock = fakeSock();
   const toSam = {
     key: { remoteJid: 'g@g.us', participant: 'u@s.whatsapp.net' },

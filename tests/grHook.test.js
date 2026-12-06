@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { createGrHook, signGr, normalizePhone, refFor, formatConfirmation, formatReport, handleGrIncoming, autoReplyText } from "../services/grHook.js";
+import { createGrHook, createGrWhatsappHook, signGr, normalizePhone, refFor, formatConfirmation, formatReport, handleGrIncoming, autoReplyText } from "../services/grHook.js";
 
 const SECRET = "test-secret";
 const TEAM = "962700000001@s.whatsapp.net";
@@ -36,7 +36,7 @@ const application = {
 
 test("application: applicant gets an Arabic confirmation, team gets a report, retry is not duplicated", async () => {
   const sent = [];
-  const hook = createGrHook({ secret: SECRET, notify: TEAM, getSock: () => fakeSock(sent) });
+  const hook = createGrHook({ secret: SECRET, notify: TEAM, getDepartments: async () => [], getSock: () => fakeSock(sent) });
   await withServer(hook, async (base) => {
     const first = await post(base, application);
     assert.equal(first.status, 200);
@@ -60,7 +60,7 @@ test("application: applicant gets an Arabic confirmation, team gets a report, re
 
 test("contact in English with optional email; number not on WhatsApp still reaches the team", async () => {
   const sent = [];
-  const hook = createGrHook({ secret: SECRET, notify: TEAM, getSock: () => fakeSock(sent, { exists: false }) });
+  const hook = createGrHook({ secret: SECRET, notify: TEAM, getDepartments: async () => [], getSock: () => fakeSock(sent, { exists: false }) });
   const contact = { id: "c-1", type: "contact", lang: "en", name: "John Smith", phone: "+971501234567", service: { en: "Video Production", ar: "إنتاج الفيديو" } };
   await withServer(hook, async (base) => {
     const body = await (await post(base, contact)).json();
@@ -74,7 +74,7 @@ test("contact in English with optional email; number not on WhatsApp still reach
 });
 
 test("invalid phone, missing name and bad email are rejected", async () => {
-  const hook = createGrHook({ secret: SECRET, notify: TEAM, getSock: () => fakeSock([]) });
+  const hook = createGrHook({ secret: SECRET, notify: TEAM, getDepartments: async () => [], getSock: () => fakeSock([]) });
   await withServer(hook, async (base) => {
     assert.equal((await post(base, { ...application, id: "x1", phone: "12" })).status, 400);
     assert.equal((await post(base, { ...application, id: "x2", name: "" })).status, 400);
@@ -84,7 +84,7 @@ test("invalid phone, missing name and bad email are rejected", async () => {
 });
 
 test("one number cannot be used more than 3 times a day", async () => {
-  const hook = createGrHook({ secret: SECRET, notify: TEAM, getSock: () => fakeSock([]) });
+  const hook = createGrHook({ secret: SECRET, notify: TEAM, getDepartments: async () => [], getSock: () => fakeSock([]) });
   await withServer(hook, async (base) => {
     for (let i = 0; i < 3; i++) assert.equal((await post(base, { ...application, id: `p${i}` })).status, 200);
     assert.equal((await post(base, { ...application, id: "p4" })).status, 429);
@@ -92,7 +92,7 @@ test("one number cannot be used more than 3 times a day", async () => {
 });
 
 test("bad signature, stale timestamp and offline WhatsApp", async () => {
-  const offline = createGrHook({ secret: SECRET, notify: TEAM, getSock: () => null });
+  const offline = createGrHook({ secret: SECRET, notify: TEAM, getDepartments: async () => [], getSock: () => null });
   await withServer(offline, async (base) => {
     assert.equal((await post(base, application, { sig: "sha256=00" })).status, 401);
     assert.equal((await post(base, application, { ts: Math.floor(Date.now() / 1000) - 3600 })).status, 401);
@@ -131,4 +131,59 @@ test("incoming chat: one welcome reply per window, none for groups, old or own m
   assert.equal(sent.length, 1);
   assert.match(sent[0][1], /أهلاً بك/);
   assert.match(autoReplyText("hello there"), /Welcome/);
+});
+
+// ---------- /hooks/gr/whatsapp: link status and QR for the GR website dashboard ----------
+function postWa(base, body, { ts = Math.floor(Date.now() / 1000), secret = SECRET } = {}) {
+  const raw = JSON.stringify(body);
+  return fetch(`${base}/hooks/gr/whatsapp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-GR-Timestamp": String(ts), "X-GR-Signature": `sha256=${signGr(secret, String(ts), raw)}` },
+    body: raw,
+  });
+}
+
+test("whatsapp link: signed status returns the QR; unsigned, stale or untargeted requests are refused", async () => {
+  let logouts = 0;
+  const hook = createGrWhatsappHook({
+    secret: SECRET,
+    getStatus: () => ({ connected: false, connection: "connecting" }),
+    getPairing: () => ({ status: "qr", id: 3, image: "data:image/svg+xml;base64,AAA", expiresIn: 40000, issuedAt: 1 }),
+    onLogout: async () => { logouts++; },
+  });
+  await withServer(hook, async (base) => {
+    const ok = await postWa(base, { to: "whatsapp", action: "status" });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { status: "qr", id: 3, image: "data:image/svg+xml;base64,AAA", expiresIn: 40000 });
+    assert.equal((await postWa(base, { to: "whatsapp", action: "status" }, { secret: "wrong" })).status, 401);
+    assert.equal((await postWa(base, { to: "whatsapp", action: "status" }, { ts: Math.floor(Date.now() / 1000) - 3600 })).status, 401);
+    assert.equal((await postWa(base, { action: "status" })).status, 400); // a signed message meant for elsewhere
+    assert.equal((await postWa(base, { to: "whatsapp", action: "logout" })).status, 200);
+    assert.equal((await postWa(base, { to: "whatsapp", action: "logout" })).status, 429); // a double click unlinks once
+  });
+  assert.equal(logouts, 1);
+});
+
+test("whatsapp link: when connected, no QR is handed out", async () => {
+  const hook = createGrWhatsappHook({ secret: SECRET, getStatus: () => ({ connected: true }), getPairing: () => ({ status: "connected" }), onLogout: async () => {} });
+  await withServer(hook, async (base) => {
+    assert.deepEqual(await (await postWa(base, { to: "whatsapp", action: "status" })).json(), { status: "connected" });
+  });
+});
+
+test("reports go to the HR number set in the GR dashboard; GR_NOTIFY_JIDS when the site can't be reached", async () => {
+  const sent = [];
+  const depts = [{ slug: "sales", phone: "962700000001" }, { slug: "hr", phone: "+962 79 555 0000" }];
+  const hook = createGrHook({ secret: SECRET, notify: TEAM, getDepartments: async () => depts, getSock: () => fakeSock(sent) });
+  await withServer(hook, async (base) => {
+    assert.equal((await post(base, { ...application, id: "hr-1" })).status, 200);
+  });
+  assert.equal(sent[1][0], "962795550000@s.whatsapp.net");
+
+  const sent2 = [];
+  const down = createGrHook({ secret: SECRET, notify: TEAM, getDepartments: async () => { throw new Error("site down"); }, getSock: () => fakeSock(sent2) });
+  await withServer(down, async (base) => {
+    assert.equal((await post(base, { ...application, id: "hr-2", phone: "+962 79 123 4568" })).status, 200);
+  });
+  assert.equal(sent2[1][0], TEAM);
 });
