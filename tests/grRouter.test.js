@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
-  aiProvider, buildRouterInstruction, callSite, confirmText, createConfigLoader, createGrRouter, departmentGreeting, deptLink, parseRouterAnswer, phoneOf,
+  aiProvider, buildRouterInstruction, buildStaffInstruction, callSite, confirmText, createConfigLoader, createGrRouter, departmentGreeting, deptLink, parseRouterAnswer, phoneOf, staffFor,
 } from "../services/grRouter.js";
 
 const SALES = { slug: "sales", name_en: "Sales", name_ar: "المبيعات", phone: "+962790000010", covers: "quotes and new projects" };
@@ -177,6 +177,67 @@ test("a voice note inside a disappearing message still asks for text", async () 
   assert.match(sent[0][1], /رسالة نصية/);
 });
 
+const BOSS = { phone: "+962795550001", name_ar: "سامر", name_en: "Samer", role_ar: "المدير العام", role_en: "CEO", dept: "mgmt", tier: "founder" };
+const EDITOR = { phone: "+962795550002", name_ar: "ليان", name_en: "Layan", role_ar: "مونتير", role_en: "Video Editor", dept: "photo", tier: "staff" };
+const TEAM = { ...CONFIG, staff: [BOSS, EDITOR] };
+
+test("staffFor knows team members and department numbers by their digits", () => {
+  assert.equal(staffFor(TEAM, "962795550002").member.name_en, "Layan");
+  const sales = staffFor(TEAM, "962790000010");
+  assert.equal(sales.member, null);
+  assert.deepEqual(sales.depts.map((d) => d.slug), ["sales"]);
+  assert.equal(staffFor(TEAM, "962791112233"), null);
+  assert.equal(staffFor(TEAM, ""), null);
+});
+
+test("staff instruction: who they are, the team without numbers, and staying on GR's work", () => {
+  const s = buildStaffInstruction(TEAM, { member: EDITOR, depts: [] });
+  assert.match(s, /NOT talking to a customer/);
+  assert.match(s, /Name: ليان \(Layan\)/);
+  assert.match(s, /Job title: مونتير \(Video Editor\)/);
+  assert.match(s, /Photography & Editing/);
+  assert.match(s, /سامر — المدير العام/);
+  assert.match(s, /Stay in context/);
+  assert.doesNotMatch(s, /962795550001/); // nobody's number goes to the AI
+  assert.match(buildStaffInstruction(TEAM, { member: BOSS, depts: [] }), /founder and manager/);
+  assert.match(buildStaffInstruction(TEAM, { member: null, depts: [SALES] }), /also the WhatsApp of: المبيعات/);
+});
+
+test("a team member gets a colleague chat: no welcome, no routing, even if the AI names a department", async () => {
+  const sent = [];
+  const { handle, calls } = router([{ reply: "أهلين ليان! كيف بقدر أساعدك بشغل المونتاج؟", department: "sales", summary: "x", lang: "ar" }], { getConfig: async () => TEAM });
+  assert.equal(await handle(sock(sent), message("مرحبا", { jid: "962795550002@s.whatsapp.net" })), true);
+  assert.deepEqual(sent, [["962795550002@s.whatsapp.net", "أهلين ليان! كيف بقدر أساعدك بشغل المونتاج؟"]]);
+  assert.equal(calls.route.length, 0);
+  assert.equal(calls.fallback, 0);
+  assert.match(calls.ask[0].system, /Name: ليان/);
+  assert.equal(calls.ask[0].history[0].text, "مرحبا"); // no "[WhatsApp name]" customer tag
+});
+
+test("a department's number replying to a report is a colleague too, also behind @lid", async () => {
+  const sent = [];
+  const { handle, calls } = router([{ reply: "تمام 👍", lang: "ar" }], { getConfig: async () => TEAM });
+  await handle(sock(sent), message("مين هاد العميل؟", { jid: "555@lid", alt: "962790000010@s.whatsapp.net" }));
+  assert.equal(calls.route.length, 0);
+  assert.match(calls.ask[0].system, /also the WhatsApp of: المبيعات/);
+  assert.deepEqual(sent, [["555@lid", "تمام 👍"]]);
+});
+
+test("staff with the AI off or failing: one short note, never the customer welcome", async () => {
+  const sent = [];
+  let r = router([], { getConfig: async () => TEAM, hasAI: () => false });
+  await r.handle(sock(sent), message("مرحبا", { jid: "962795550001@s.whatsapp.net" }));
+  await r.handle(sock(sent), message("وينك؟", { jid: "962795550001@s.whatsapp.net" }));
+  assert.equal(r.calls.fallback, 0);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0][1], /مش شغّال/);
+
+  r = router([new Error("quota")], { getConfig: async () => TEAM });
+  await r.handle(sock(sent), message("مرحبا", { jid: "962795550002@s.whatsapp.net" }));
+  assert.equal(r.calls.fallback, 0);
+  assert.equal(sent.length, 2);
+});
+
 test("calls to the website are signed over timestamp.body", async () => {
   let seen;
   const fetchImpl = async (url, init) => { seen = { url, init }; return new Response(JSON.stringify({ ok: true, ref: "GR-X" }), { status: 200 }); };
@@ -192,9 +253,10 @@ test("calls to the website are signed over timestamp.body", async () => {
 
 test("config is cached and the last good copy survives a failed fetch", async () => {
   let t = 0, n = 0, fail = false;
-  const load = createConfigLoader({ now: () => t, ttl: 1000, call: async () => { n++; if (fail) throw new Error("down"); return { enabled: true, knowledge: "k", departments: [SALES, { slug: "x", phone: "" }] }; } });
+  const load = createConfigLoader({ now: () => t, ttl: 1000, call: async () => { n++; if (fail) throw new Error("down"); return { enabled: true, knowledge: "k", departments: [SALES, { slug: "x", phone: "" }], staff: [EDITOR, { name_ar: "بلا رقم", phone: "" }] }; } });
   const a = await load();
   assert.deepEqual(a.departments.map((d) => d.slug), ["sales"]); // no number → not offered
+  assert.deepEqual(a.staff.map((m) => m.name_en), ["Layan"]); // no number → can't be recognised
   await load();
   assert.equal(n, 1);
   t = 5000; fail = true;
