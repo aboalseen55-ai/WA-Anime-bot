@@ -1,6 +1,7 @@
 import "./utils/silenceSignalLogs.js";
 import makeWASocket, {
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   useMultiFileAuthState
 } from "@whiskeysockets/baileys";
 
@@ -25,7 +26,6 @@ import { startAllTenants } from "./services/tenants/tenantManager.js";
 import { startAnimofolioWatch } from "./services/animofolioWatch.js";
 import { setPairingQr, invalidatePairingQr } from "./services/whatsappPairing.js";
 import { clearWhatsAppAuth, isLoggedOutDisconnect } from "./services/whatsappAuth.js";
-import { startShatreenComments } from "./services/shatreenComments.js";
 import { scheduleBusinessSummary } from "./services/businessSummary.js";
 import { getBotMode, funEnabled, personalEnabled, grMode } from "./services/botMode.js";
 import { refreshDashboardTemplates } from './services/dashboardTemplates.js';
@@ -135,11 +135,10 @@ const STABLE_CONNECTION_RESET_MS = 2 * 60 * 1000;
 const NON_RECONNECTABLE_STATUS_CODES = new Set([401, 403, 405, 440]);
 const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || "auth";
 const AUTH_RESET_MARKER_FILE = ".auth-reset-token";
-const DEFAULT_WHATSAPP_WEB_VERSION = [2, 3000, 1043857760];
+const DEFAULT_WHATSAPP_WEB_VERSION = [2, 3000, 1057630035];
 const WHATSAPP_VERSION_FETCH_TIMEOUT_MS = 10000;
 
 // The developer's own watchers don't run on GR Agency's number (BOT_MODE=gr)
-if (!grMode()) startShatreenComments();
 
 startDashboardServer({
   getSock: () => (whatsappConnectionState === "open" ? activeSock : null),
@@ -212,8 +211,14 @@ async function getWhatsAppWebVersion() {
   }
 
   try {
+    // WhatsApp refuses old versions (405 when linking), so ask web.whatsapp.com first;
+    // Baileys' own version file is only a backup (it moved and now answers 404).
+    const latest = async () => {
+      const web = await fetchLatestWaWebVersion().catch((error) => ({ isLatest: false, error }));
+      return web.isLatest ? web : fetchLatestBaileysVersion();
+    };
     const result = await Promise.race([
-      fetchLatestBaileysVersion(),
+      latest(),
       new Promise((_, reject) => {
         setTimeout(() => reject(new Error("انتهت مهلة جلب نسخة WhatsApp Web")), WHATSAPP_VERSION_FETCH_TIMEOUT_MS);
       })
