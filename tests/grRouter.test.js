@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
-  aiProvider, buildRouterInstruction, buildStaffInstruction, callSite, confirmText, createConfigLoader, createGrRouter, departmentGreeting, deptLink, parseRouterAnswer, phoneOf, staffFor,
+  aiProvider, buildRouterInstruction, buildStaffInstruction, callSite, confirmText, createConfigLoader, createGrRouter, deptLink, parseRouterAnswer, phoneOf, staffFor,
 } from "../services/grRouter.js";
 
 const SALES = { slug: "sales", name_en: "Sales", name_ar: "المبيعات", phone: "+962790000010", covers: "quotes and new projects" };
@@ -67,8 +67,8 @@ test("clear request: the department gets a summary with a ready link, the custom
   assert.equal(deptJid, "962790000010@s.whatsapp.net");
   assert.match(report, /عميل جديد لقسم المبيعات/);
   assert.match(report, /\+962791112233/);
-  const link = report.match(/https:\/\/wa\.me\/\S+/)[0];
-  assert.equal(link, deptLink("962791112233", departmentGreeting({ lang: "ar", dept: SALES, name: "عمر", ref: "GR-TEST01" })));
+  assert.match(report, /💬 راسلوه: https:\/\/wa\.me\/962791112233$/); // short: just the chat, no ready text
+  assert.doesNotMatch(report, /\?text=/);
   const [jid, confirm] = sent[2];
   assert.equal(jid, "962791112233@s.whatsapp.net");
   assert.equal(confirm, confirmText({ lang: "ar", dept: SALES, ref: "GR-TEST01" }));

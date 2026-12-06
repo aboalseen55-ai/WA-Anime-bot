@@ -294,14 +294,6 @@ ${link}
 🔖 رقم طلبك: ${ref}`;
 }
 
-/** The department's own greeting, ready in the link of the report. */
-export function departmentGreeting({ lang, dept, name, ref }) {
-  const first = String(name || "").split(" ")[0];
-  return lang === "en"
-    ? `Hello${first ? ` ${first}` : ""}, this is the ${dept.name_en} team at GR Agency about your request ${ref}.`
-    : `مرحباً${first ? ` ${first}` : ""}، معك قسم ${dept.name_ar} من GR Agency بخصوص طلبك ${ref}.`;
-}
-
 export function departmentReport({ dept, name, pushName, phone, summary, ref, lang }) {
   const who = name || pushName;
   return [
@@ -315,7 +307,7 @@ export function departmentReport({ dept, name, pushName, phone, summary, ref, la
     "",
     `🔖 ${ref} · 🌐 ${lang === "en" ? "English" : "عربي"}`,
     ...(phone
-      ? ["قلناله إنكم رح تتواصلوا معه بأقرب وقت. اضغطوا هون وابعتوا الرسالة الجاهزة 👇", deptLink(phone, departmentGreeting({ lang, dept, name: who, ref }))]
+      ? ["قلناله إنكم رح تتواصلوا معه بأقرب وقت.", `💬 راسلوه: https://wa.me/${phone}`]
       : []),
   ].join("\n");
 }
