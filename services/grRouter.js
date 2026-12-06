@@ -326,6 +326,21 @@ export const textOf = (raw = {}) => {
 const MEDIA = ["audioMessage", "stickerMessage", "imageMessage", "videoMessage", "ptvMessage", "documentMessage", "locationMessage", "liveLocationMessage", "contactMessage", "contactsArrayMessage"];
 export const isMedia = (raw = {}) => { const m = unwrap(raw); return MEDIA.some((k) => m[k]); };
 
+/**
+ * The chat's disappearing-messages timer in seconds: 0 = off, undefined = this message doesn't say.
+ * WhatsApp marks every message in a timed chat with contextInfo.expiration, and announces changes with a protocol message.
+ */
+export function expirationOf(raw = {}) {
+  const m = unwrap(raw);
+  const pm = m.protocolMessage || raw.protocolMessage;
+  if (pm && (pm.type === 3 || pm.type === "EPHEMERAL_SETTING")) return Math.max(0, Number(pm.ephemeralExpiration) || 0);
+  for (const v of Object.values(m)) {
+    const e = v && typeof v === "object" ? v.contextInfo?.expiration : undefined;
+    if (e !== undefined && e !== null) return Math.max(0, Number(e) || 0);
+  }
+  return undefined;
+}
+
 /** The person's real number: private chats may arrive as @lid, so try WhatsApp's alternatives. */
 export function phoneOf(msg) {
   for (const jid of [msg?.key?.remoteJid, msg?.key?.remoteJidAlt, msg?.key?.senderPn]) {
@@ -350,6 +365,16 @@ export function createGrRouter({
   now = () => Date.now(),
 } = {}) {
   const chats = new Map();
+  const timers = new Map(); // jid → disappearing timer (seconds) the person's chat uses
+
+  // replies in that chat carry the same timer, so WhatsApp doesn't flag them "This message won't disappear"
+  const inChat = (sock, jid) => {
+    const exp = timers.get(jid);
+    if (!exp) return sock;
+    const out = Object.create(sock);
+    out.sendMessage = (to, content, opts) => sock.sendMessage(to, content, to === jid ? { ephemeralExpiration: exp, ...opts } : opts);
+    return out;
+  };
 
   const chatFor = (jid, t) => {
     let c = chats.get(jid);
@@ -398,6 +423,12 @@ export function createGrRouter({
   return async function handleGrMessage(sock, msg) {
     const jid = msg?.key?.remoteJid || "";
     if (msg?.key?.fromMe || !jid || jid.endsWith("@g.us") || jid.endsWith("@broadcast") || jid.endsWith("@newsletter")) return false;
+    const exp = expirationOf(msg.message);
+    if (exp !== undefined) {
+      if (exp) timers.set(jid, exp); else timers.delete(jid);
+      if (timers.size > CHAT_LIMIT) timers.delete(timers.keys().next().value);
+    }
+    sock = inChat(sock, jid);
     const t = now();
     const sentAt = Number(msg.messageTimestamp || 0) * 1000;
     if (sentAt && t - sentAt > MAX_FRESH_MS) return false; // replayed after a reconnect

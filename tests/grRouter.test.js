@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
-  aiProvider, buildRouterInstruction, buildStaffInstruction, callSite, confirmText, createConfigLoader, createGrRouter, deptLink, parseRouterAnswer, phoneOf, staffFor,
+  aiProvider, buildRouterInstruction, buildStaffInstruction, callSite, confirmText, createConfigLoader, createGrRouter, deptLink, expirationOf, parseRouterAnswer, phoneOf, staffFor,
 } from "../services/grRouter.js";
 
 const SALES = { slug: "sales", name_en: "Sales", name_ar: "المبيعات", phone: "+962790000010", covers: "quotes and new projects" };
@@ -237,6 +237,30 @@ test("staff with the AI off or failing: one short note, never the customer welco
   await r.handle(sock(sent), message("مرحبا", { jid: "962795550002@s.whatsapp.net" }));
   assert.equal(r.calls.fallback, 0);
   assert.equal(sent.length, 2);
+});
+
+test("expirationOf reads the chat's disappearing timer", () => {
+  assert.equal(expirationOf({ protocolMessage: { type: 3, ephemeralExpiration: 604800 } }), 604800);
+  assert.equal(expirationOf({ protocolMessage: { type: 3, ephemeralExpiration: 0 } }), 0);
+  assert.equal(expirationOf({ ephemeralMessage: { message: { extendedTextMessage: { text: "hi", contextInfo: { expiration: 86400 } } } } }), 86400);
+  assert.equal(expirationOf({ conversation: "hi" }), undefined);
+});
+
+test("in a disappearing chat the replies disappear too; reports to the department don't", async () => {
+  const sent = [];
+  const s = { sendMessage: async (jid, m, opts) => { sent.push([jid, opts?.ephemeralExpiration]); } };
+  const { handle } = router([{ reply: "تمام", department: "sales", summary: "x", lang: "ar" }]);
+  await handle(s, { ...message(""), message: { protocolMessage: { type: 3, ephemeralExpiration: 86400 } } });
+  await handle(s, { ...message(""), message: { extendedTextMessage: { text: "بدي عرض سعر", contextInfo: { expiration: 86400 } } } });
+  assert.deepEqual(sent, [
+    ["962791112233@s.whatsapp.net", 86400],
+    ["962790000010@s.whatsapp.net", undefined],
+    ["962791112233@s.whatsapp.net", 86400],
+  ]);
+  sent.length = 0;
+  await handle(s, { ...message(""), message: { protocolMessage: { type: 3, ephemeralExpiration: 0 } } });
+  await handle(s, message("شكراً"));
+  assert.equal(sent[0]?.[1], undefined); // timer turned off: normal messages again
 });
 
 test("calls to the website are signed over timestamp.body", async () => {
