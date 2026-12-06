@@ -250,7 +250,26 @@ export function departmentReport({ dept, name, pushName, phone, summary, ref, la
   ].join("\n");
 }
 
-const textOf = (m = {}) => m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption || m.videoMessage?.caption || m.documentMessage?.caption || "";
+// disappearing / view-once / captioned-document messages arrive wrapped one level down
+const WRAPPERS = ["ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage"];
+export function unwrap(m = {}) {
+  for (let i = 0; i < 4 && m; i++) {
+    const w = WRAPPERS.find((k) => m[k]?.message);
+    if (!w) break;
+    m = m[w].message;
+  }
+  return m || {};
+}
+
+export const textOf = (raw = {}) => {
+  const m = unwrap(raw);
+  return m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption || m.videoMessage?.caption || m.documentMessage?.caption || "";
+};
+
+// what a person actually sends without text; anything else with no text (the disappearing-messages timer,
+// reactions, edits, deletes, poll votes, key exchanges) is WhatsApp housekeeping and gets no reply
+const MEDIA = ["audioMessage", "stickerMessage", "imageMessage", "videoMessage", "ptvMessage", "documentMessage", "locationMessage", "liveLocationMessage", "contactMessage", "contactsArrayMessage"];
+export const isMedia = (raw = {}) => { const m = unwrap(raw); return MEDIA.some((k) => m[k]); };
 
 /** The person's real number: private chats may arrive as @lid, so try WhatsApp's alternatives. */
 export function phoneOf(msg) {
@@ -294,6 +313,7 @@ export function createGrRouter({
     const sentAt = Number(msg.messageTimestamp || 0) * 1000;
     if (sentAt && t - sentAt > MAX_FRESH_MS) return false; // replayed after a reconnect
     if (wasRecentlyConfirmed(jid, t)) return false; // just got a website confirmation: the team follows up
+    if (!textOf(msg.message) && !isMedia(msg.message)) return false; // WhatsApp housekeeping, not a person talking
 
     const config = hasAI() ? await getConfig() : null;
     if (!config?.enabled) return fallback(sock, msg, { now: t });

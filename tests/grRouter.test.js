@@ -145,6 +145,38 @@ test("voice notes and stickers: asked once to write the request", async () => {
   assert.equal(calls.ask.length, 0);
 });
 
+test("WhatsApp housekeeping (disappearing timer, reactions, edits) gets no reply", async () => {
+  const sent = [];
+  const { handle, calls } = router([]);
+  for (const m of [
+    { protocolMessage: { type: 3, ephemeralExpiration: 604800 } },
+    { reactionMessage: { text: "👍" } },
+    { senderKeyDistributionMessage: {} },
+    { messageContextInfo: {} },
+  ]) assert.equal(await handle(sock(sent), { ...message(""), message: m }), false);
+  assert.equal(sent.length, 0);
+  assert.equal(calls.ask.length, 0);
+  assert.equal(calls.fallback, 0);
+});
+
+test("text inside a disappearing or view-once message is read", async () => {
+  const sent = [];
+  const { handle, calls } = router([{ reply: "أهلين", lang: "ar" }, { reply: "Hello", lang: "en" }]);
+  await handle(sock(sent), { ...message(""), message: { ephemeralMessage: { message: { extendedTextMessage: { text: "السلام عليكم" } } } } });
+  await handle(sock(sent), { ...message("", { jid: "962790000099@s.whatsapp.net" }), message: { viewOnceMessageV2: { message: { imageMessage: { caption: "price?" } } } } });
+  assert.equal(calls.ask.length, 2);
+  assert.match(calls.ask[0].history[0].text, /السلام عليكم/);
+  assert.deepEqual(sent.map((s) => s[1]), ["أهلين", "Hello"]);
+});
+
+test("a voice note inside a disappearing message still asks for text", async () => {
+  const sent = [];
+  const { handle } = router([]);
+  await handle(sock(sent), { ...message(""), message: { ephemeralMessage: { message: { audioMessage: {} } } } });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0][1], /رسالة نصية/);
+});
+
 test("calls to the website are signed over timestamp.body", async () => {
   let seen;
   const fetchImpl = async (url, init) => { seen = { url, init }; return new Response(JSON.stringify({ ok: true, ref: "GR-X" }), { status: 200 }); };
