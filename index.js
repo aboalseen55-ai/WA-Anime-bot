@@ -1,6 +1,7 @@
 import "./utils/silenceSignalLogs.js";
 import makeWASocket, {
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   useMultiFileAuthState
 } from "@whiskeysockets/baileys";
 
@@ -137,7 +138,7 @@ const STABLE_CONNECTION_RESET_MS = 2 * 60 * 1000;
 const NON_RECONNECTABLE_STATUS_CODES = new Set([401, 403, 405, 440]);
 const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || "auth";
 const AUTH_RESET_MARKER_FILE = ".auth-reset-token";
-const DEFAULT_WHATSAPP_WEB_VERSION = [2, 3000, 1043857760];
+const DEFAULT_WHATSAPP_WEB_VERSION = [2, 3000, 1057611741];
 const WHATSAPP_VERSION_FETCH_TIMEOUT_MS = 10000;
 
 // The developer's own watchers don't run on GR Agency's number (BOT_MODE=gr)
@@ -220,8 +221,14 @@ async function getWhatsAppWebVersion() {
   }
 
   try {
+    // WhatsApp refuses old versions (405 when linking), so ask web.whatsapp.com first;
+    // Baileys' own version file is only a backup (it moved and now answers 404).
+    const latest = async () => {
+      const web = await fetchLatestWaWebVersion().catch((error) => ({ isLatest: false, error }));
+      return web.isLatest ? web : fetchLatestBaileysVersion();
+    };
     const result = await Promise.race([
-      fetchLatestBaileysVersion(),
+      latest(),
       new Promise((_, reject) => {
         setTimeout(() => reject(new Error("انتهت مهلة جلب نسخة WhatsApp Web")), WHATSAPP_VERSION_FETCH_TIMEOUT_MS);
       })
