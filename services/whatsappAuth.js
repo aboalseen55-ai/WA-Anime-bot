@@ -27,3 +27,22 @@ export async function clearWhatsAppAuth(authDir, { keep = [] } = {}) {
   }
   return removed;
 }
+
+// لما ينطلب كود ربط، Baileys بيحفظ رقم التلفون كأنه حساب (creds.me) قبل ما الربط يكمل.
+// إذا ما انربط، المحاولة الجاية بتفشل لأنه بيحاول يسجّل دخول بحساب مش موجود.
+// الجلسة المربوطة فعلًا فيها creds.account، فمنمسح بس الجلسة اللي ما فيها account.
+export function isHalfPairedCreds(creds) {
+  return Boolean(creds && creds.me && !creds.account);
+}
+
+export async function clearHalfPairedAuth(authDir, { keep = [] } = {}) {
+  let creds;
+  try {
+    creds = JSON.parse(await fs.readFile(path.join(authDir, 'creds.json'), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!isHalfPairedCreds(creds)) return false;
+  await clearWhatsAppAuth(authDir, { keep });
+  return true;
+}

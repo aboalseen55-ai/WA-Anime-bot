@@ -18,7 +18,7 @@ import { TEMPLATE_DEFINITIONS, validateTemplate, refreshDashboardTemplates } fro
 import { validateEndpoint } from './dashboardApiSafety.js';
 import { runConfiguredApi, runSeriesService, readDashboardPath, clearAutoLinkCache } from './dashboardRuntime.js';
 import { handleBusinessRoute } from './businessDashboard.js';
-import { pairingSnapshot } from './whatsappPairing.js';
+import { pairingSnapshot, normalizeLinkSettings } from './whatsappPairing.js';
 import { createPortalHandler } from './tenants/portal.js';
 
 const assets = new Map([
@@ -212,7 +212,7 @@ export function serveSitePage(pathname, res, getSock) {
   return true;
 }
 
-export function createDashboardHandler({ getBotStatus, getGroups, getSock, onKingdomChange, onRestart, password = process.env.DASHBOARD_ADMIN_PASSWORD || '' }) {
+export function createDashboardHandler({ getBotStatus, getGroups, getSock, onKingdomChange, onRestart, onStartPairing, password = process.env.DASHBOARD_ADMIN_PASSWORD || '' }) {
   const sessions = new Map(), attempts = new Map();
   return async (req, res) => {
     res.setHeader('X-Content-Type-Options','nosniff'); res.setHeader('X-Frame-Options','DENY'); res.setHeader('Referrer-Policy','no-referrer'); res.setHeader('Permissions-Policy','microphone=(self)');
@@ -249,7 +249,15 @@ export function createDashboardHandler({ getBotStatus, getGroups, getSock, onKin
       if (!session) return json(res,401,{error:'يلزم تسجيل الدخول'});
       if (req.method !== 'GET' && req.headers['x-dashboard-csrf'] !== session.csrf) return json(res,403,{error:'انتهت صلاحية الطلب؛ حدّث الصفحة'});
       if (route === 'logout' && req.method === 'POST') { sessions.delete(id); res.setHeader('Set-Cookie','sam_dashboard_session=; Path=/dashboard; HttpOnly; Secure; SameSite=Strict; Max-Age=0'); return json(res,200,{ok:true}); }
-      if (route === 'pairing' && req.method === 'GET') return json(res,200,pairingSnapshot(botStatus));
+      if (route === 'pairing' && req.method === 'GET') return json(res,200,{...pairingSnapshot(botStatus),csrf:session.csrf});
+      // يختار طريقة الربط (QR أو كود برقم التلفون) ويبدأ محاولة ربط جديدة
+      if (route === 'pairing/start' && req.method === 'POST') {
+        if (botStatus.connected) return json(res,409,{error:'البوت متصل بواتساب أصلًا'});
+        if (!onStartPairing) return json(res,503,{error:'الربط من اللوحة غير متاح هون'});
+        const settings = normalizeLinkSettings(await readJson(req));
+        const saved = await onStartPairing(settings);
+        return json(res,202,{ok:true,...(saved || settings)});
+      }
       if (!botStatus.connected && route !== 'restart') return json(res,503,{error:'البوت غير متصل بواتساب؛ امسح رمز الربط من اللوحة',code:'not_connected'});
       if (route === 'controls' && req.method === 'GET') return json(res,200,{ labels: CONTROL_LABELS, controls: controlSnapshot() });
       if (route === 'controls' && req.method === 'PUT') {

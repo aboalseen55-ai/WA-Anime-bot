@@ -14,9 +14,19 @@
   <div class="login-card pairing-card">
     <div class="login-brand"><span class="brand-mark"><i data-lucide="qr-code"></i></span><span>Sam Bot <small>WHATSAPP LINK</small></span></div>
     <p class="eyebrow">ربط واتساب</p><h1 id="pairingTitle">بنجهّز رمز الربط…</h1>
+    <div class="segmented pairing-methods" role="group" aria-label="طريقة الربط">
+      <button type="button" data-pairing-method="qr" class="active" aria-pressed="true"><i data-lucide="qr-code"></i>رمز QR</button>
+      <button type="button" data-pairing-method="code" aria-pressed="false"><i data-lucide="smartphone"></i>كود برقم التلفون</button>
+    </div>
+    <div id="pairingPhoneRow" class="pairing-phone" hidden>
+      <label for="pairingPhone">رقم الواتساب اللي بدك تربطه، مع رمز الدولة</label>
+      <input id="pairingPhone" type="tel" inputmode="numeric" autocomplete="tel" dir="ltr" placeholder="9627XXXXXXXX" maxlength="20">
+    </div>
     <p class="login-sub" id="pairingHint">من واتساب على جوالك: الأجهزة المرتبطة ← ربط جهاز، وامسح الرمز.</p>
-    <div class="pairing-frame" id="pairingFrame"><img id="pairingQr" alt="رمز QR لربط واتساب" width="280" height="280" hidden><p id="pairingWait" class="pairing-wait">بستنى رمز جديد من واتساب…</p></div>
+    <div class="pairing-frame" id="pairingFrame"><img id="pairingQr" alt="رمز QR لربط واتساب" width="280" height="280" hidden><p id="pairingCode" class="pairing-code" dir="ltr" hidden></p><p id="pairingWait" class="pairing-wait">بستنى رمز جديد من واتساب…</p></div>
     <p class="login-foot" id="pairingTimer" role="status"></p>
+    <p id="pairingNotice" class="pairing-notice" role="alert"></p>
+    <button id="pairingStart" type="button" class="primary full"><i data-lucide="refresh-cw"></i><span id="pairingStartLabel">ابدأ الربط</span></button>
     <button id="pairingLogout" type="button" class="secondary full"><i data-lucide="log-out"></i>تسجيل الخروج</button>
   </div>
 </section>

@@ -34,33 +34,73 @@ async function request(path,method='GET',body) {
   if(response.status===503&&data.code==='not_connected') showPairing();
   if(!response.ok){const error=Error(data.error||'تعذر الاتصال بالخادم');error.code=data.code;throw error;}return data;
 }
-// شاشة ربط واتساب: تظهر لما البوت مش متصل، وتعرض أحدث رمز QR من السيرفر فقط
-let pairingTimer=null, pairingExpiry=null, pairingCountdown=null, pairingShownId=0;
-function clearPairingImage(){const img=$('pairingQr');img.hidden=true;img.removeAttribute('src');pairingShownId=0;clearTimeout(pairingExpiry);clearInterval(pairingCountdown);$('pairingTimer').textContent='';$('pairingWait').hidden=false;$('pairingFrame').classList.add('idle');}
+// شاشة ربط واتساب: تظهر لما البوت مش متصل. بتعرض أحدث رمز QR أو كود ربط من السيرفر،
+// وبتخلّي المطور يختار الطريقة (QR أو كود برقم التلفون) ويبدأ محاولة ربط جديدة.
+let pairingTimer=null, pairingExpiry=null, pairingCountdown=null, pairingShownId=0, pairingMethod='qr', pairingMethodTouched=false, pairingLast=null;
+const PAIRING_HINTS={qr:'من واتساب على جوالك: الأجهزة المرتبطة ← ربط جهاز، وامسح الرمز.',code:'من واتساب على جوالك: الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف بدلًا من ذلك، واكتب الكود.'};
+function setPairingMethod(method,{touched=false}={}){
+  pairingMethod=method==='code'?'code':'qr';if(touched)pairingMethodTouched=true;
+  document.querySelectorAll('[data-pairing-method]').forEach(node=>{const on=node.dataset.pairingMethod===pairingMethod;node.classList.toggle('active',on);node.setAttribute('aria-pressed',String(on));});
+  $('pairingPhoneRow').hidden=pairingMethod!=='code';$('pairingHint').textContent=PAIRING_HINTS[pairingMethod];
+  if(pairingLast)updatePairingStart(pairingLast);
+}
+function updatePairingStart(data){
+  const active=(data.status==='qr'||data.status==='code');
+  const sameMethod=data.method===pairingMethod&&(pairingMethod!=='code'||data.phone===normalizePhoneInput($('pairingPhone').value));
+  $('pairingStartLabel').textContent=data.status==='idle'?'ابدأ الربط':active&&!sameMethod?'بدّل لهالطريقة':pairingMethod==='code'?'اطلب كود جديد':'اطلب رمز جديد';
+}
+function normalizePhoneInput(value){return String(value||'').replace(/[\s\-().+]/g,'').replace(/^00/,'');}
+function clearPairingImage(){const img=$('pairingQr');img.hidden=true;img.removeAttribute('src');$('pairingCode').hidden=true;$('pairingCode').textContent='';pairingShownId=0;clearTimeout(pairingExpiry);clearInterval(pairingCountdown);$('pairingTimer').textContent='';$('pairingWait').hidden=false;$('pairingFrame').classList.add('idle');$('pairingFrame').classList.remove('code');}
 function stopPairing(){clearTimeout(pairingTimer);pairingTimer=null;clearPairingImage();}
-function showPairing(){if(!$('pairing').hidden)return;$('login').hidden=true;$('app').hidden=true;$('pairing').hidden=false;$('pairingTitle').textContent='بنجهّز رمز الربط…';clearPairingImage();paintIcons();pollPairing();}
+function showPairing(){if(!$('pairing').hidden)return;$('login').hidden=true;$('app').hidden=true;$('pairing').hidden=false;$('pairingTitle').textContent='بنجهّز رمز الربط…';$('pairingNotice').textContent='';clearPairingImage();paintIcons();pollPairing();}
+function startCountdown(data,label){
+  const ends=Date.now()+Math.max(0,data.expiresIn||0);
+  const tick=()=>{const left=Math.ceil((ends-Date.now())/1000);$('pairingTimer').textContent=left>0?label(left):'';};
+  tick();pairingCountdown=setInterval(tick,1000);
+  pairingExpiry=setTimeout(()=>{clearPairingImage();$('pairingTitle').textContent='انتهى الوقت، بستنى…';},Math.max(0,data.expiresIn||0));
+}
 function renderPairing(data){
+  pairingLast=data;
+  if(!pairingMethodTouched&&data.method){setPairingMethod(data.method);if(data.phone&&!$('pairingPhone').value)$('pairingPhone').value=data.phone;}
   if(data.status==='qr'){
     $('pairingTitle').textContent='امسح الرمز من واتساب';
     if(data.id!==pairingShownId){
       clearPairingImage();pairingShownId=data.id;const img=$('pairingQr');img.src=data.image;img.hidden=false;$('pairingWait').hidden=true;$('pairingFrame').classList.remove('idle');
-      const ends=Date.now()+Math.max(0,data.expiresIn||0);
-      const tick=()=>{const left=Math.ceil((ends-Date.now())/1000);$('pairingTimer').textContent=left>0?`الرمز صالح لـ ${number(left)} ثانية، وبيتحدّث تلقائيًا`:'';};
-      tick();pairingCountdown=setInterval(tick,1000);
-      pairingExpiry=setTimeout(()=>{clearPairingImage();$('pairingTitle').textContent='انتهى الرمز، بستنى رمز جديد…';},Math.max(0,data.expiresIn||0));
+      startCountdown(data,left=>`الرمز صالح لـ ${number(left)} ثانية، وبيتحدّث تلقائيًا`);
+    }
+  } else if(data.status==='code'){
+    $('pairingTitle').textContent='اكتب الكود بواتساب';
+    if(data.id!==pairingShownId){
+      clearPairingImage();pairingShownId=data.id;$('pairingCode').textContent=data.code;$('pairingCode').hidden=false;$('pairingWait').hidden=true;$('pairingFrame').classList.remove('idle');$('pairingFrame').classList.add('code');
+      startCountdown(data,left=>`الكود للرقم ${data.codePhone||data.phone}، وصالح لحوالي ${number(left)} ثانية`);
     }
   } else if(data.status==='connected'){
     stopPairing();$('pairingTitle').textContent='تم الاتصال بواتساب ✓';$('pairingWait').textContent='جاري فتح اللوحة…';
-  } else {clearPairingImage();$('pairingTitle').textContent='بستنى رمز جديد من واتساب…';}
+  } else if(data.status==='idle'){
+    clearPairingImage();$('pairingTitle').textContent='الربط واقف';
+    $('pairingWait').textContent=data.reason==='error'?(data.error||'واتساب رفض الطلب'):'ما انربط بالوقت. اختار الطريقة واضغط "ابدأ الربط".';
+  } else {clearPairingImage();$('pairingWait').textContent='بستنى رمز جديد من واتساب…';$('pairingTitle').textContent=data.method==='code'?'بنطلب كود الربط…':'بستنى رمز جديد من واتساب…';}
+  updatePairingStart(data);
 }
 async function pollPairing(){
   clearTimeout(pairingTimer);pairingTimer=null;
   if($('pairing').hidden)return;
   try{
-    const data=await request('pairing');if($('pairing').hidden)return;renderPairing(data);
+    const data=await request('pairing');if(data.csrf)csrf=data.csrf;if($('pairing').hidden)return;renderPairing(data);
     if(data.status==='connected'){$('pairing').hidden=true;$('pairingWait').textContent='بستنى رمز جديد من واتساب…';await bootstrap().catch(showError);return;}
   }catch(error){if($('pairing').hidden)return;$('pairingTitle').textContent=error.message;}
   pairingTimer=setTimeout(pollPairing,3000);
+}
+async function startPairing(){
+  const submit=$('pairingStart');submit.disabled=true;$('pairingNotice').textContent='';
+  try{
+    const phone=pairingMethod==='code'?$('pairingPhone').value:'';
+    if(pairingMethod==='code'&&!normalizePhoneInput(phone)){$('pairingPhone').focus();throw new Error('اكتب رقم الواتساب مع رمز الدولة');}
+    await request('pairing/start','POST',{method:pairingMethod,phone});
+    clearPairingImage();$('pairingTitle').textContent=pairingMethod==='code'?'بنطلب كود الربط…':'بنجهّز رمز الربط…';
+    pollPairing();
+  }catch(error){$('pairingNotice').textContent=error.message;}
+  finally{submit.disabled=false;}
 }
 function scoped(route) { return route+'?'+new URLSearchParams({kingdom:$('scope').value,page:String(page),q:query}); }
 async function bootstrap() {
@@ -689,4 +729,7 @@ $('closeEditor').addEventListener('click',()=>$('editor').close());$('cancelEdit
 $('editorForm').addEventListener('submit',async event=>{event.preventDefault();$('saveEditor').disabled=true;$('editorError').textContent='';try{await saveAction();}catch(error){$('editorError').textContent=error.message;}finally{$('saveEditor').disabled=false;}});
 section=Object.hasOwn(labels,location.hash.slice(1))?location.hash.slice(1):'overview';paintIcons();
 $('pairingLogout').addEventListener('click',()=>request('logout','POST').finally(()=>location.reload()));
+document.querySelectorAll('[data-pairing-method]').forEach(node=>node.addEventListener('click',()=>setPairingMethod(node.dataset.pairingMethod,{touched:true})));
+$('pairingPhone').addEventListener('input',()=>{pairingMethodTouched=true;if(pairingLast)updatePairingStart(pairingLast);});
+$('pairingStart').addEventListener('click',()=>startPairing());
 bootstrap().catch(error=>{if(error.message!=='يلزم تسجيل الدخول'&&error.code!=='not_connected')$('loginNotice').textContent=error.message;});
