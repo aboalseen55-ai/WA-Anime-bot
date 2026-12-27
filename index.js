@@ -24,8 +24,17 @@ import pino from "pino";
 import { startDashboardServer } from "./services/dashboardServer.js";
 import { startAllTenants } from "./services/tenants/tenantManager.js";
 import { startAnimofolioWatch } from "./services/animofolioWatch.js";
-import { setPairingQr, invalidatePairingQr } from "./services/whatsappPairing.js";
-import { clearWhatsAppAuth, isLoggedOutDisconnect } from "./services/whatsappAuth.js";
+import {
+  setPairingQr,
+  setPairingCode,
+  setPairingIdle,
+  setPairingLinking,
+  invalidatePairingQr,
+  setLinkSettingsState,
+  getLinkSettingsState
+} from "./services/whatsappPairing.js";
+import { loadLinkSettings, saveLinkSettings } from "./services/whatsappLinkSettings.js";
+import { clearWhatsAppAuth, clearHalfPairedAuth, isLoggedOutDisconnect } from "./services/whatsappAuth.js";
 import { scheduleBusinessSummary } from "./services/businessSummary.js";
 import { getBotMode, funEnabled, personalEnabled, grMode } from "./services/botMode.js";
 import { refreshDashboardTemplates } from './services/dashboardTemplates.js';
@@ -122,6 +131,9 @@ if (usersWithStars.length > 0) {
 // تحديث رتب المملكة تلقائياً عند بدء البوت
 await updateKingdomRanks();
 
+// طريقة الربط (QR أو كود برقم التلفون) اللي اختارها المطور من اللوحة
+setLinkSettingsState(await loadLinkSettings());
+
 let activeSock = null;
 let reconnectTimer = null;
 let stableConnectionTimer = null;
@@ -152,6 +164,14 @@ startDashboardServer({
       scheduleDailyReports(activeSock);
       scheduleDailyQuranReminders(activeSock);
     }
+  },
+  // من شاشة الربط: يحفظ الطريقة المختارة ويبدأ محاولة ربط جديدة فيها
+  onStartPairing: async (settings) => {
+    if (whatsappConnectionState === "open" && activeSock) throw new Error("البوت متصل بواتساب أصلًا");
+    const saved = setLinkSettingsState(await saveLinkSettings(settings));
+    console.log(`🔗 طلب ربط جديد من لوحة التحكم (${saved.method === "code" ? "كود برقم التلفون" : "QR"})`);
+    restartLinking();
+    return saved;
   },
   onRestart: async () => {
     if (activeSock?.ws?.close) {
@@ -188,6 +208,29 @@ function scheduleReconnect() {
     console.log("🔄 بدء إعادة الاتصال...");
     startBot();
   }, delay);
+}
+
+// يوقف محاولة الربط الحالية (إن وجدت) ويبدأ وحدة جديدة بالطريقة المحفوظة
+function restartLinking() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  reconnectAttempts = 0;
+  invalidatePairingQr();
+  setPairingLinking();
+  const previous = activeSock;
+  activeSock = null;
+  whatsappConnectionState = "connecting";
+  if (previous) {
+    // السوكيت القديم ما لازم يجدول إعادة اتصال ولا يكتب على الجلسة وهو بيسكّر
+    previous.ev.removeAllListeners("connection.update");
+    previous.ev.removeAllListeners("creds.update");
+    previous.ev.removeAllListeners("messages.upsert");
+    previous.ev.removeAllListeners("group-participants.update");
+    try { previous.end(undefined); } catch { /* already closed */ }
+  }
+  startBot();
 }
 
 function getConfiguredWhatsAppWebVersion() {
@@ -278,6 +321,10 @@ async function startBot() {
   try {
 
   await resetWhatsAppAuthIfRequested(AUTH_DIR);
+  // كود ربط انطلب وما انربط: الجلسة نص مكتملة وواتساب برفضها، فمنبدأ من جديد (ما في حساب مربوط بالأصل)
+  if (await clearHalfPairedAuth(AUTH_DIR, { keep: [AUTH_RESET_MARKER_FILE] })) {
+    console.log("🧹 مسحت محاولة ربط بالكود ما كملت؛ رح نبدأ ربط جديد.");
+  }
 
   const { state, saveCreds } =
     await useMultiFileAuthState(AUTH_DIR);
@@ -294,6 +341,10 @@ async function startBot() {
 
   activeSock = sock;
   isStartingBot = false;
+  // creds.account بينحفظ بس بعد ما الجهاز ينربط فعلًا (QR أو كود)، فغيابه يعني إنه مش مربوط.
+  // كود الربط بينطلب مرة وحدة لكل محاولة، لأن كل طلب جديد بيلغي الكود اللي قبله
+  let pairingCodeRequested = false;
+  if (!state.creds.account) setPairingLinking();
 
   const originalSendMessage = sock.sendMessage.bind(sock);
   sock.sendMessage = async (jid, content, options) => {
@@ -313,11 +364,29 @@ async function startBot() {
 
     if (connection) whatsappConnectionState = connection;
 
-    // الرمز يروح للوحة فقط (/dashboard) ولا يُطبع بالـ logs لأنه بيعطي وصول للحساب
+    // الرمز أو الكود يروح للوحة فقط (/dashboard) ولا يُطبع بالـ logs لأنه بيعطي وصول للحساب
     if (qr) {
-      setPairingQr(qr)
-        .then(() => console.log("📱 رمز ربط واتساب جديد جاهز في لوحة التحكم"))
-        .catch(error => console.warn("⚠️ تعذر تجهيز رمز الربط للوحة:", error.name));
+      const { method, phone } = getLinkSettingsState();
+      if (method === "code" && phone) {
+        if (!pairingCodeRequested && !state.creds.account) {
+          pairingCodeRequested = true;
+          sock.requestPairingCode(phone)
+            .then(code => {
+              if (activeSock !== sock) return;
+              setPairingCode(code, { phone });
+              console.log("🔑 كود ربط واتساب جديد جاهز في لوحة التحكم");
+            })
+            .catch(error => {
+              if (activeSock !== sock) return;
+              console.warn("⚠️ تعذر طلب كود الربط من واتساب:", error.message);
+              setPairingIdle("error", "واتساب ما قبل يعطي كود لهالرقم؛ تأكد منه وجرّب كمان مرة");
+            });
+        }
+      } else {
+        setPairingQr(qr)
+          .then(() => console.log("📱 رمز ربط واتساب جديد جاهز في لوحة التحكم"))
+          .catch(error => console.warn("⚠️ تعذر تجهيز رمز الربط للوحة:", error.name));
+      }
     }
 
     if (connection === "open" || connection === "close") invalidatePairingQr();
@@ -379,7 +448,13 @@ async function startBot() {
       const shouldReconnect = shouldReconnectAfterDisconnect(error);
       console.log("❌ انقطع الاتصال:", error?.message, statusCode ? `(status ${statusCode})` : "");
 
-      if (shouldReconnect) {
+      if (statusCode === 408 && !state.creds.account) {
+        // خلصت رموز الربط (أو انتهى وقت الكود) وما حدا ربط: منوقف بدل ما نولّد رموز للأبد.
+        // المحاولة الجاية بتبدأ لما المطور يضغط "ابدأ الربط" من لوحة التحكم.
+        reconnectAttempts = 0;
+        setPairingIdle("expired");
+        console.log("⏸️ ما انربط البوت بالوقت؛ الربط واقف لحد ما تطلب رمز جديد من لوحة التحكم.");
+      } else if (shouldReconnect) {
         scheduleReconnect();
       } else if (isLoggedOutDisconnect(statusCode)) {
         // الحساب طلع من الموبايل (أو انحذف الجهاز المرتبط): الجلسة القديمة صارت ميتة.

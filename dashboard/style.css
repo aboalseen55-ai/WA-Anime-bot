@@ -346,3 +346,12 @@ input.switch:disabled{opacity:.4;cursor:not-allowed}
 .pairing-frame.idle{background:#ffffff0d;border:1px dashed var(--line-strong)}
 .pairing-wait{color:var(--muted);font-size:13.5px;padding:12px}
 .pairing-card .secondary{margin-top:14px;min-height:42px}
+.pairing-methods{display:flex;width:100%;margin:14px 0 4px}
+.pairing-methods button{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.pairing-methods svg{width:15px;height:15px}
+.pairing-phone{text-align:right}
+.pairing-phone input{text-align:left;font-size:16px;letter-spacing:.5px}
+.pairing-frame.code{aspect-ratio:auto;min-height:140px;background:#ffffff0d;border:1px solid var(--line-strong)}
+.pairing-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:clamp(28px,8vw,40px);font-weight:700;letter-spacing:4px;color:#ede9fe;user-select:all;margin:0}
+.pairing-notice{color:#fca5a5;font-size:13px;min-height:1em;margin:8px 0 0}
+.pairing-card .primary{margin-top:10px}
